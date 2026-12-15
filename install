@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+INSTALL_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+INSTALL_PYTHON=${FIND_CHAT_INSTALL_PYTHON:-python3.12}
+"$INSTALL_PYTHON" -c 'import sys; assert sys.version_info[:2] == (3,12), "Python 3.12 is required"'
+"$INSTALL_PYTHON" -m venv "$INSTALL_DIR/.venv"
+PIP_DISABLE_PIP_VERSION_CHECK=1 "$INSTALL_DIR/.venv/bin/python" -m pip install -r "$INSTALL_DIR/requirements.txt"
+HF_HUB_DISABLE_TELEMETRY=1 DO_NOT_TRACK=1 "$INSTALL_DIR/.venv/bin/python" "$INSTALL_DIR/download_model.py"
+printf '%s\n' 'Installed. Run ./run from this folder.'

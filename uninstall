@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+APP_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+INSTALL_PYTHON=${FIND_CHAT_INSTALL_PYTHON:-python3.12}
+"$INSTALL_PYTHON" - "$APP_DIR" <<'REMOVE_ENV'
+import pathlib,shutil,sys
+base=pathlib.Path(sys.argv[1]).resolve();env=base/'.venv'
+if env.is_symlink():raise SystemExit('Refusing a symlinked environment')
+if env.exists():
+ if env.parent!=base or not (env/'pyvenv.cfg').is_file():raise SystemExit('Not an application environment')
+ shutil.rmtree(env)
+print('Environment removed. Your chats and local index were kept.')
+REMOVE_ENV
