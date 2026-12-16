@@ -1,0 +1,19 @@
+find-that-chat
+Copyright 2026 Fuel Labs
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+HobbyLM-Embed-140M
+https://huggingface.co/harims95/hobbylm-embed-140m
+Licensed under Apache-2.0. The optional hobbylm_embed_140m.int8.onnx
+file is a converted version made from revision
+ea708cee107818fa0c1871eebd26d82a1e3fb1aa of HobbyLM-Embed-140M.
+The model and tokenizer are downloaded separately; they are not bundled.
+The conversion uses per-channel int8 ONNX weights.
+
+Geist and Geist Mono
+https://github.com/vercel/geist-font
+The bundled Latin webfonts are licensed under the SIL Open Font License 1.1.
+The full font copyright notice and license are in licenses/Geist-OFL.txt.
+
+Runtime dependencies are installed separately, with their own license notices.
+No dependency implementation code is vendored in this repository.

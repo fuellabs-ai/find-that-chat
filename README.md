@@ -1,35 +1,35 @@
 # find-that-chat
 
-Find original Claude Code and Codex messages using your own words. This folder is a local review build, not a published download.
-
-Requirements: Python 3.12, a laptop CPU, and disk space for the Python environment, pinned model, and an index limited to 500 MB. Internet is needed to install public dependencies and download the pinned model. No chats are read during installation.
-
-From this folder, install with one command:
+Search your local Claude Code and Codex chats in your own words. Read the original messages and copy a command to continue a conversation. No export or upload.
 
 ```sh
-./install
+uvx --python 3.12 --from git+https://github.com/fuellabs-ai/find-that-chat@v0.1.0 find-that-chat
 ```
 
-Run with one command:
+The command opens a local page straight away with keyword search over the last 30 days. **Keyword search. Finds exact words only.** Running it never starts a model download. `uv` and `git` are required. `uv` supplies Python 3.12; package/dependency installation is separate from the model.
+
+**One-time download: 145 MB (optional).** Click **Turn on search by meaning** when you choose: “Downloads HobbyLM-Embed once (145 MB). Runs on your laptop. Your chats stay here.” Download progress has Cancel and Resume. Keyword search keeps working during the download and scan, after cancellation, and after failure. When ready, results say **Powered by HobbyLM-Embed (140M)**. The choice is remembered, with no network requests on a cached restart. **Settings → Remove model** removes model files and partial downloads, keeps all chats and the keyword index, and returns to keyword search.
+
+Chats become searchable in batches. Leave the command running to pick up new and changed chats automatically. Use **Add older chats** only when you want more history. The estimate uses the speed measured on your laptop. Pause from the page, resume later, or stop with Ctrl+C and run again:
 
 ```sh
-./run
+uvx --python 3.12 --from git+https://github.com/fuellabs-ai/find-that-chat@v0.1.0 find-that-chat
 ```
 
-The page opens on 127.0.0.1 only. Recent conversations become searchable while older chats are still being added. Progress uses actual file and embedding counts. Ctrl+C stops; run again to resume. Use `./run --serve-only` to open the current index without indexing. The optional human evaluation is `./run --test`; it is unavailable until indexing finishes.
+Sources are read-only: `~/.claude/projects/` and `$CODEX_HOME/sessions/` (default `~/.codex/sessions/`). Either app alone works. It cannot find normal Claude or ChatGPT website/app chats, or chats deleted from your laptop.
 
-Embeddings: harims95/hobbylm-embed-140m, revision ea708cee107818fa0c1871eebd26d82a1e3fb1aa. CPU fp32, 512-token maximum, query:/passage: prefixes, native mean-pooled normalized output. No language model or answer generation. Complete dependency versions are locked in requirements.txt.
-
-Sources are read-only: ~/.claude/projects and $CODEX_HOME/sessions (default ~/.codex/sessions). CODEX_HOME is honored. Common secret formats are masked before indexing. Chat strings are displayed as plain text. No chat commands are executed. Continue copies a CLI command only when its syntax is confirmed from the installed CLI help.
-
-The index lives only in ~/.find-that-chat/ with folder 0700 and files 0600. Runtime denies outbound sockets and DNS; assets and fonts are local. The model uses the standard Hugging Face cache. After the model is cached, indexing and search require no network.
-
-Uninstall the environment:
+The index is limited to 500 MB in `~/.find-that-chat/`. Model files are cached separately in `~/.cache/find-that-chat/model-v1/`. Both use restricted permissions. No telemetry. Outbound sockets and DNS are blocked except in the explicitly enabled model-download worker. That worker reads only public model files; chat processing cannot use it. All fonts and page assets are local. Common secret formats are masked; no automatic masker can recognize every possible secret.
 
 ```sh
-./uninstall
+uvx --python 3.12 --from git+https://github.com/fuellabs-ai/find-that-chat@v0.1.0 find-that-chat --help
+uvx --python 3.12 --from git+https://github.com/fuellabs-ai/find-that-chat@v0.1.0 find-that-chat --version
+uvx --python 3.12 --from git+https://github.com/fuellabs-ai/find-that-chat@v0.1.0 find-that-chat --delete-index
 ```
 
-This removes only this folder's .venv. Chats, the model cache and ~/.find-that-chat/ remain. To remove the index, use Settings → Delete my index in the local page. Do not run uninstall while the tool is running.
+Deletion asks first and removes only this tool’s index. Chats and the cached model remain. Stop the running tool before deleting. Continue copies a quoted command; it never executes it.
 
-No private chats, indexes, logs, machine-specific paths or bundled model weights are included. Fonts and fl.css are copied from the local Fuel Labs Tools assets. The included walkthrough uses a frozen retrieval result over made-up conversations and never accesses a clipboard or real chats.
+HobbyLM-Embed 140M, revision `ea708cee107818fa0c1871eebd26d82a1e3fb1aa`, per-channel int8 ONNX weights with ONNX Runtime CPU execution, `query: ` / `passage: ` prefixes, 512 tokens, normalized output. No answer model. The two files download from the `model-int8-v1` release of https://github.com/fuellabs-ai/find-that-chat and are checked against bundled sizes and SHA-256 values.
+
+Once the model is ready, use **By meaning** (default) or **Exact words**. The selection is remembered across reloads and restarts. Results come from only the selected ranking. Only meaning results show “Powered by HobbyLM-Embed (140M)”. Changing model or tokenizer checksum rebuilds every semantic vector before meaning search becomes available; old and new model versions never share vectors.
+
+Code and tool issues: https://github.com/fuellabs-ai/find-that-chat. Use only made-up examples when reporting an issue.

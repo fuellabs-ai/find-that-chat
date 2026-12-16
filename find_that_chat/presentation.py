@@ -2,7 +2,10 @@
 import json,os,re,shlex,sqlite3
 from datetime import datetime
 from pathlib import Path
-from core import mask
+if __package__:
+    from .core import mask
+else:
+    from core import mask
 
 IDS=re.compile(r'^(?:[0-9a-f]{8}-[0-9a-f-]{27,}|agent-[A-Za-z0-9_-]+)$',re.I)
 WRAPPERS=re.compile(r'<(?P<tag>environment_context|system-reminder|user_instructions|developer_instructions|ide_opened_file|ide_selection|file_contents|attachment)\b[^>]*>[\s\S]*?(?:</(?P=tag)\s*>|$)',re.I)
@@ -45,8 +48,8 @@ def display_chat_id(app,chat,file):
 def display_project(app,chat,file,project):
     actual=display_chat_id(app,chat,file)
     if app!='codex' or actual==chat:return project
-    path=Path(file);sealed=(Path.home()/'refuel/.sealed-tests').resolve()
-    if path.is_symlink() or path.resolve()==sealed or sealed in path.resolve().parents:return project
+    path=Path(file)
+    if path.is_symlink() or '.sealed-tests' in path.resolve().parts:return project
     # Copied session_meta records can obscure the file's own session identity in old indexes.
     # Read only the header metadata for this display/continue overlay; never rewrite the index.
     try:

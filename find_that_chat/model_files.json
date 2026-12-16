@@ -1,0 +1,16 @@
+{
+  "files": [
+    {
+      "name": "hobbylm_embed_140m.int8.onnx",
+      "size": 141116596,
+      "sha256": "1e8308802d222533406101fd04683b8f75d3f008a8a1ab10031c34c0f520742a"
+    },
+    {
+      "name": "tokenizer.json",
+      "size": 3558522,
+      "sha256": "13c926d3af7c3d593de2439b1190549b09bdffd08c2a912ef4bde019e80d95df"
+    }
+  ],
+  "repository": "fuellabs-ai/find-that-chat",
+  "release_tag": "model-int8-v1"
+}

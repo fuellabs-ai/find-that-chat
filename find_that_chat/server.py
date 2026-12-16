@@ -1,8 +1,16 @@
 import hashlib, http.server, json, os, re, secrets, shlex, subprocess, threading
 from pathlib import Path
 from urllib.parse import urlsplit
-from core import ROOT, connect, delete_index, digest, mask, version, LIMIT, disk_size
-from presentation import Presentation, request_text, resume_command, resume_target, display_chat_id, display_project
+if __package__:
+    from .core import ROOT, connect, delete_index, digest, mask, version, LIMIT, disk_size
+else:
+    from core import ROOT, connect, delete_index, digest, mask, version, LIMIT, disk_size
+if __package__:
+    from .search import Search
+    from .presentation import Presentation, request_text, resume_command, resume_target, display_chat_id, display_project
+else:
+    from search import Search
+    from presentation import Presentation, request_text, resume_command, resume_target, display_chat_id, display_project
 
 def atomic(path,data):
     tmp=path.with_suffix('.tmp')
@@ -17,13 +25,9 @@ def filehash(path):
     return h.hexdigest()
 
 def resume_support():
-    out={}
-    for app,args,needle in [('claude',['claude','--help'],'--resume'),('codex',['codex','resume','--help'],'[SESSION_ID]')]:
-        try:
-            r=subprocess.run(args,capture_output=True,text=True,timeout=15)
-            out[app]=r.returncode==0 and needle in r.stdout
-        except (OSError,subprocess.TimeoutExpired):out[app]=False
-    return out
+    # Never start a third-party CLI process: even --help may initialize telemetry.
+    import shutil
+    return {app:bool(shutil.which(app)) for app in ('claude','codex')}
 
 class HumanTest:
     def __init__(self,search,root):self.search,self.root=search,root
@@ -79,7 +83,7 @@ class HumanTest:
         atomic(self.root/'results.json',result)
 
 def serve(search,port=8765,open_path='/test',browser=True,runtime=None):
-    root=search.root if search else ROOT; runtime=runtime if runtime is not None else {'state':'ready','search':search}; human=HumanTest(search,root); lock=threading.Lock(); supports=resume_support(); presentation=Presentation(root)
+    root=search.root if search else ROOT; runtime=runtime if runtime is not None else {'state':'ready','search':search,'mode':'embed','model_state':'ready','searchable':True}; human=HumanTest(search,root); lock=threading.Lock(); supports=resume_support(); presentation=Presentation(root)
     frozen=human.read()
     if frozen:
         human.check(frozen)
@@ -88,7 +92,7 @@ def serve(search,port=8765,open_path='/test',browser=True,runtime=None):
         def log_message(self,*args):pass
         def send(self,status,data,kind='application/json',demo=False):
             if kind=='application/json' and isinstance(data,dict):
-                if 'chats' in data:data=dict(data,chats=presentation.decorate(data['chats']))
+                if 'chats' in data:data=dict(data,chats=Presentation(runtime.get('search',search).root).decorate(data['chats']))
                 for r in data.get('chats',[]):
                     r['project_exists']=Path(r.get('display_project') or r.get('project') or '/nonexistent-find-chat-project').is_dir()
                     r['resume_available']=bool(supports.get(r.get('app')) and resume_target(r.get('display_chat',r.get('chat','')),r.get('parent','')))
@@ -119,7 +123,7 @@ def serve(search,port=8765,open_path='/test',browser=True,runtime=None):
             if path=='/how-it-works':
                 self.send(200,(Path(__file__).parent/'how-it-works.html').read_bytes(),'text/html',demo=True);return
             if path=='/api/status':
-                self.send(200,{k:v for k,v in runtime.items() if k!='search'});return
+                self.send(200,{k:v for k,v in runtime.items() if k!='search' and not k.startswith('_')});return
             here=Path(__file__).resolve().parent; bundled=(here/'assets').is_dir(); assets=here if bundled else here.parents[1]/'site'; shared=here if bundled else assets/'tools/find-that-chat'
             safe_assets={'/assets/fl.css':assets/'assets/fl.css','/assets/fonts/geist-latin.woff2':assets/'assets/fonts/geist-latin.woff2','/assets/fonts/geist-mono-latin.woff2':assets/'assets/fonts/geist-mono-latin.woff2','/workbench.css':shared/'workbench.css','/workbench.js':shared/'workbench.js'}
             if path in safe_assets:
@@ -129,7 +133,7 @@ def serve(search,port=8765,open_path='/test',browser=True,runtime=None):
                 self.send(200,(Path(__file__).parent/name).read_bytes(), 'text/html' if name.endswith('.html') else 'text/javascript' if name.endswith('.js') else 'text/css');return
             if path=='/api/meta':
                 if runtime['state']!='ready' and not runtime.get('searchable'):self.send(200,{'projects':[]});return
-                db=connect(root);projects=[r[0] for r in db.execute('SELECT DISTINCT project FROM files ORDER BY project')];db.close()
+                db=connect(runtime['search'].root);projects=[r[0] for r in db.execute('SELECT DISTINCT project FROM files ORDER BY project')];db.close()
                 self.send(200,{'projects':projects});return
             if path=='/api/test':
                 if runtime['state']!='ready':self.send(409,{'error':'Wait until older chats finish indexing before starting the human test.'});return
@@ -149,20 +153,34 @@ def serve(search,port=8765,open_path='/test',browser=True,runtime=None):
                 data=json.loads(self.rfile.read(n))
                 if not isinstance(data,dict):raise ValueError('Expected an object')
                 path=urlsplit(self.path).path
+                model_actions={'/api/model/enable':'enable-model','/api/model/cancel':'cancel-model','/api/model/remove':'remove-model'}
+                if path=='/api/mode' and runtime.get('_action'):
+                    if data.get('mode') not in ('embed','keyword'):raise ValueError('Invalid mode')
+                    self.send(200,runtime['_action']('use-'+data['mode']));return
+                if path in model_actions and runtime.get('_action'):
+                    self.send(200,runtime['_action'](model_actions[path]));return
+                if path in ('/api/older','/api/pause','/api/resume-scan') and runtime.get('_action'):
+                    action={'/api/older':'older','/api/pause':'pause','/api/resume-scan':'resume'}[path]
+                    if runtime['state']=='starting':self.send(409,{'error':'Keyword search is starting.'});return
+                    self.send(200,runtime['_action'](action));return
                 if runtime['state']!='ready' and not (runtime.get('searchable') and path in ('/api/search','/api/context','/api/parent','/api/resume')):self.send(409,{'error':'Older chats are still being added. This action is available after indexing finishes.'});return
-                current_search=runtime['search'];human.search=current_search
+                snapshot=runtime.copy();current_search=snapshot['search'];human.search=current_search;current_root=current_search.root;current_presentation=Presentation(current_root)
+                if path in ('/api/context','/api/parent','/api/resume') and 'index_mode' in data:
+                    if data['index_mode'] not in ('embed','keyword'):raise ValueError('Invalid result mode')
+                    current_root=root/'keyword' if data['index_mode']=='keyword' else root
+                    current_search=Search(None,current_root);current_presentation=Presentation(current_root)
                 with lock:
                     if path=='/api/search':
                         if human.read() and len(human.read()['answers'])<30:raise ValueError('Finish the blinded test before using ordinary search')
                         q=data.get('query','')
                         if not isinstance(q,str) or not 1<=len(q.strip())<=2000:raise ValueError('Enter a question up to 2000 characters')
-                        rows,ms=current_search.run(mask(q),'embed',data.get('filters',{}));result={'chats':rows,'milliseconds':ms}
+                        method=snapshot.get('mode','embed');rows,ms=current_search.run(mask(q),'bm25' if method=='keyword' else 'embed',data.get('filters',{}));result={'chats':[dict(r,index_mode=method) for r in rows],'milliseconds':ms,'mode':method}
                     elif path=='/api/context':
-                        messages=presentation.context(int(data['piece']),str(data['chat']),str(data['file'])) if data.get('file') else current_search.context(int(data['piece']),str(data['chat']))
+                        messages=current_presentation.context(int(data['piece']),str(data['chat']),str(data['file'])) if data.get('file') else current_search.context(int(data['piece']),str(data['chat']))
                         result={'messages':[dict(m,text=request_text(m['text']) or 'Editor context omitted') if m['role']=='user' else m for m in messages]}
                     elif path=='/api/parent':result=current_search.parent_context(str(data['chat']),str(data['app']),max(0,int(data.get('offset',0))))
                     elif path=='/api/resume':
-                        db=connect(root)
+                        db=connect(current_root)
                         if data.get('file') and data.get('piece'):
                             r=db.execute('SELECT f.* FROM files f JOIN refs r ON r.file=f.path WHERE f.path=? AND f.chat=? AND r.piece=? LIMIT 1',(data['file'],data.get('chat'),data['piece'])).fetchone()
                         else:r=db.execute('SELECT * FROM files WHERE chat=?',(data.get('chat'),)).fetchone()
@@ -172,10 +190,12 @@ def serve(search,port=8765,open_path='/test',browser=True,runtime=None):
                         target=resume_target(actual,r['parent'])
                         project=display_project(r['app'],r['chat'],r['path'],r['project'])
                         if target!=actual:
-                            db=connect(root);parent=db.execute('SELECT project FROM files WHERE app=? AND chat=? LIMIT 1',(r['app'],target)).fetchone();db.close()
+                            db=connect(current_root);parent=db.execute('SELECT project FROM files WHERE app=? AND chat=? LIMIT 1',(r['app'],target)).fetchone();db.close()
                             if parent:project=parent['project']
                         result={'command':resume_command(r['app'],target,project,supports.get(r['app']))}
-                    elif path=='/api/test/lock':result=human.lock(data.get('questions'))
+                    elif path=='/api/test/lock':
+                        if runtime.get('mode','embed')!='embed' or runtime.get('model_state','ready')!='ready':self.send(409,{'error':'Turn on search by meaning and finish its scan before starting the comparison test.'});return
+                        result=human.lock(data.get('questions'))
                     elif path=='/api/test/answer':result=human.answer(data.get('index'),data.get('correct'),data.get('none') is True)
                     elif path=='/api/delete':
                         if data.get('confirm')!='delete my index':raise ValueError('Deletion confirmation required')
@@ -184,7 +204,13 @@ def serve(search,port=8765,open_path='/test',browser=True,runtime=None):
                 self.send(200,result)
             except (ValueError,KeyError,TypeError):self.send(400,{'error':'Invalid request or test is locked. Check the current test step.'})
             except Exception:self.send(500,{'error':'Local operation failed; text omitted'})
-    server=http.server.HTTPServer(('127.0.0.1',port),Handler)
+    try:server=http.server.HTTPServer(('127.0.0.1',port),Handler)
+    except OSError as error:
+        import errno
+        if error.errno!=errno.EADDRINUSE:raise
+        print('Port busy. Choosing another local port.',flush=True)
+        server=http.server.HTTPServer(('127.0.0.1',0),Handler)
+    if root==ROOT:atomic(root/'instance.json',{'port':server.server_port})
     url=f'http://127.0.0.1:{server.server_port}{open_path}'
     print(json.dumps({'local_url':url}),flush=True)
     if browser:

@@ -1,14 +1,20 @@
 import json, re, time
-import numpy as np
-from core import connect
+if __package__:
+    from .core import connect
+else:
+    from core import connect
 
 class Search:
     def __init__(self, encoder, root):
         self.encoder, self.root = encoder, root
         db=connect(root)
-        rows=db.execute('SELECT id,vector FROM pieces WHERE vector IS NOT NULL ORDER BY id').fetchall()
-        self.ids=np.array([r['id'] for r in rows])
-        self.vectors=np.stack([np.frombuffer(r['vector'],dtype=np.float32) for r in rows]) if rows else np.zeros((0,512),dtype=np.float32)
+        if encoder is not None:
+            import numpy as np
+            rows=db.execute('SELECT id,vector FROM pieces WHERE vector IS NOT NULL ORDER BY id').fetchall()
+            self.ids=np.array([r['id'] for r in rows])
+            self.vectors=np.stack([np.frombuffer(r['vector'],dtype=np.float32) for r in rows]) if rows else np.zeros((0,512),dtype=np.float32)
+        else:
+            self.ids=[]
         self.parents={r['chat']:r['parent'] for r in db.execute('SELECT chat,parent FROM files WHERE parent!=""')}
         db.close()
     def group(self, chat):
@@ -19,7 +25,8 @@ class Search:
     def run(self, query, method='embed', filters=None):
         start=time.perf_counter(); db=connect(self.root); filters=filters or {}
         if method=='embed':
-            scores=self.vectors @ self.encoder.encode([query],'query')[0]
+            import numpy as np
+            scores=np.einsum('ij,j->i', self.vectors, self.encoder.encode([query],'query')[0])
             ranked=[(int(self.ids[i]),float(scores[i])) for i in np.argsort(-scores,kind='stable')]
         else:
             words=list(dict.fromkeys(re.findall(r'\w+',query.lower())))
@@ -59,3 +66,10 @@ class Search:
         rows=db.execute('SELECT seq,line,date,role,text FROM messages WHERE file=? ORDER BY seq LIMIT 21 OFFSET ?',(parent['path'],offset)).fetchall()
         db.close()
         return {'messages':[dict(r,match=False) for r in rows[:20]],'more':len(rows)>20,'chat':parent['chat']}
+
+
+class KeywordChunks:
+    """Bounded text pieces without a tokenizer, model, or network access."""
+    def chunks(self, text):
+        for start in range(0, len(text), 3600):
+            yield text[start:start+4000]

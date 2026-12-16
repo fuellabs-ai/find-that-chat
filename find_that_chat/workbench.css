@@ -10,3 +10,20 @@
 @media(max-width:800px){.ftc .reader-controls{display:none}}
 .ftc .messages{overscroll-behavior:contain}
 @media(max-width:800px){.ftc.chat-open .operate-bar,.ftc.chat-open .search-tools,.ftc.chat-open .workspace-footer,.ftc.chat-open #status,.ftc.chat-open #how-panel{display:none}.ftc.chat-open .operate-main{padding:0}}
+
+/* Optional local model: keyword search remains available throughout setup. */
+.meaning-controls{margin:0 0 24px;padding:16px 0;border-top:1px solid var(--line,#ddd);border-bottom:1px solid var(--line,#ddd)}
+.meaning-choice{display:flex;align-items:center;gap:16px;flex-wrap:wrap}.meaning-choice[hidden]{display:none}
+.meaning-choice span,#model-label{font-size:14px;color:var(--muted,#555)}
+.meaning-controls button{font:inherit;padding:8px 12px;border:1px solid var(--line,#ccc);border-radius:5px;background:transparent;cursor:pointer}
+#model-progress progress{width:min(100%,420px);display:block;margin:12px 0}#model-progress progress[hidden]{display:none}
+#search-mode{font-size:14px;color:var(--muted,#555);margin:0 0 12px}
+
+.ftc .history-controls{margin:0 0 28px}.ftc #scan-summary{margin:0 0 12px}
+.ftc .older-choice{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:12px 0 0}
+.ftc .older-choice:has(button[hidden]){display:none}.ftc #older{padding:8px 12px;border:1px solid var(--line);border-radius:4px;font-size:14px}
+.ftc #older-estimate{font-size:13px;color:var(--muted)}
+.ftc .ranking-mode{display:inline-flex;gap:0;margin:0 0 20px;border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.ftc .ranking-mode[hidden],.ftc .meaning-controls[hidden]{display:none}
+.ftc .ranking-mode button{padding:7px 12px;font-size:13px;background:transparent;color:var(--muted)}
+.ftc .ranking-mode button[aria-pressed="true"]{background:var(--ink);color:var(--surface)}

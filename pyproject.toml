@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools==82.0.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "find-that-chat"
+version = "0.1.0"
+description = "Search local Claude Code and Codex chats without uploading them"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "licenses/*.txt"]
+requires-python = ">=3.12,<3.13"
+dependencies = ["numpy==2.2.6", "onnxruntime==1.23.2", "tokenizers==0.22.1"]
+
+[project.urls]
+Repository = "https://github.com/fuellabs-ai/find-that-chat"
+Issues = "https://github.com/fuellabs-ai/find-that-chat/issues"
+
+[project.scripts]
+find-that-chat = "find_that_chat.main:cli"
+
+[tool.setuptools]
+packages = ["find_that_chat"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+find_that_chat = ["model_files.json", "index.html", "app.js", "judge.js", "test.html", "style.css", "how-it-works.html", "assets/*.css", "assets/fonts/*.woff2", "workbench.js", "workbench.css"]
