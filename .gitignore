@@ -13,3 +13,4 @@ tokenizer.json
 .cache/
 .claude/
 .codex/
+.validation/

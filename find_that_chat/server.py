@@ -1,22 +1,17 @@
 import hashlib, http.server, json, os, re, secrets, shlex, subprocess, threading
+from .errors import error_message
 from pathlib import Path
 from urllib.parse import urlsplit
 if __package__:
-    from .core import ROOT, connect, delete_index, digest, mask, version, LIMIT, disk_size
+    from .core import ROOT, connect, delete_index, digest, mask, version, LIMIT, disk_size, atomic
 else:
     from core import ROOT, connect, delete_index, digest, mask, version, LIMIT, disk_size
 if __package__:
-    from .search import Search
-    from .presentation import Presentation, request_text, resume_command, resume_target, display_chat_id, display_project
+    from ._search import Search
+    from .presentation import Presentation, request_text, resume_target, continue_command
 else:
-    from search import Search
+    from _search import Search
     from presentation import Presentation, request_text, resume_command, resume_target, display_chat_id, display_project
-
-def atomic(path,data):
-    tmp=path.with_suffix('.tmp')
-    with tmp.open('w') as f:
-        json.dump(data,f,ensure_ascii=False);f.flush();os.fsync(f.fileno())
-    tmp.chmod(0o600);tmp.replace(path)
 
 def filehash(path):
     h=hashlib.sha256()
@@ -92,7 +87,7 @@ def serve(search,port=8765,open_path='/test',browser=True,runtime=None):
         def log_message(self,*args):pass
         def send(self,status,data,kind='application/json',demo=False):
             if kind=='application/json' and isinstance(data,dict):
-                if 'chats' in data:data=dict(data,chats=Presentation(runtime.get('search',search).root).decorate(data['chats']))
+                if 'chats' in data and data['chats'] and 'asked' not in data['chats'][0]:data=dict(data,chats=Presentation(runtime.get('search',search).root).decorate(data['chats']))
                 for r in data.get('chats',[]):
                     r['project_exists']=Path(r.get('display_project') or r.get('project') or '/nonexistent-find-chat-project').is_dir()
                     r['resume_available']=bool(supports.get(r.get('app')) and resume_target(r.get('display_chat',r.get('chat','')),r.get('parent','')))
@@ -133,7 +128,7 @@ def serve(search,port=8765,open_path='/test',browser=True,runtime=None):
                 self.send(200,(Path(__file__).parent/name).read_bytes(), 'text/html' if name.endswith('.html') else 'text/javascript' if name.endswith('.js') else 'text/css');return
             if path=='/api/meta':
                 if runtime['state']!='ready' and not runtime.get('searchable'):self.send(200,{'projects':[]});return
-                db=connect(runtime['search'].root);projects=[r[0] for r in db.execute('SELECT DISTINCT project FROM files ORDER BY project')];db.close()
+                db=connect(runtime['search'].root,readonly=True);projects=[r[0] for r in db.execute('SELECT DISTINCT project FROM files ORDER BY project')];db.close()
                 self.send(200,{'projects':projects});return
             if path=='/api/test':
                 if runtime['state']!='ready':self.send(409,{'error':'Wait until older chats finish indexing before starting the human test.'});return
@@ -142,7 +137,7 @@ def serve(search,port=8765,open_path='/test',browser=True,runtime=None):
                     with lock: data=human.public()
                     self.send(200,data)
                 except ValueError as e:self.send(409,{'error':str(e)})
-                except Exception:self.send(500,{'error':'Local test operation failed; text omitted'})
+                except Exception as error:self.send(500,{'error':error_message(error)})
                 return
             self.send(404,{'error':'Not found'})
         def do_POST(self):
@@ -173,26 +168,22 @@ def serve(search,port=8765,open_path='/test',browser=True,runtime=None):
                     if path=='/api/search':
                         if human.read() and len(human.read()['answers'])<30:raise ValueError('Finish the blinded test before using ordinary search')
                         q=data.get('query','')
-                        if not isinstance(q,str) or not 1<=len(q.strip())<=2000:raise ValueError('Enter a question up to 2000 characters')
-                        method=snapshot.get('mode','embed');rows,ms=current_search.run(mask(q),'bm25' if method=='keyword' else 'embed',data.get('filters',{}));result={'chats':[dict(r,index_mode=method) for r in rows],'milliseconds':ms,'mode':method}
+                        from .api import query_rows
+                        method=snapshot.get('mode','embed');rows,ms=query_rows(current_search,q,'words' if method=='keyword' else 'meaning',data.get('filters',{}));result={'chats':[dict(r,index_mode=method) for r in rows],'milliseconds':ms,'mode':method}
                     elif path=='/api/context':
                         messages=current_presentation.context(int(data['piece']),str(data['chat']),str(data['file'])) if data.get('file') else current_search.context(int(data['piece']),str(data['chat']))
                         result={'messages':[dict(m,text=request_text(m['text']) or 'Editor context omitted') if m['role']=='user' else m for m in messages]}
                     elif path=='/api/parent':result=current_search.parent_context(str(data['chat']),str(data['app']),max(0,int(data.get('offset',0))))
                     elif path=='/api/resume':
-                        db=connect(current_root)
+                        db=connect(current_root,readonly=True)
                         if data.get('file') and data.get('piece'):
                             r=db.execute('SELECT f.* FROM files f JOIN refs r ON r.file=f.path WHERE f.path=? AND f.chat=? AND r.piece=? LIMIT 1',(data['file'],data.get('chat'),data['piece'])).fetchone()
                         else:r=db.execute('SELECT * FROM files WHERE chat=?',(data.get('chat'),)).fetchone()
                         db.close()
                         if not r or not supports.get(r['app']) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}',r['chat']):raise ValueError('Resume command unavailable for this chat')
-                        actual=display_chat_id(r['app'],r['chat'],r['path'])
-                        target=resume_target(actual,r['parent'])
-                        project=display_project(r['app'],r['chat'],r['path'],r['project'])
-                        if target!=actual:
-                            db=connect(current_root);parent=db.execute('SELECT project FROM files WHERE app=? AND chat=? LIMIT 1',(r['app'],target)).fetchone();db.close()
-                            if parent:project=parent['project']
-                        result={'command':resume_command(r['app'],target,project,supports.get(r['app']))}
+                        command=continue_command(r,current_root,supports.get(r['app']))
+                        if command is None:raise ValueError('Resume command unavailable for this chat')
+                        result={'command':command}
                     elif path=='/api/test/lock':
                         if runtime.get('mode','embed')!='embed' or runtime.get('model_state','ready')!='ready':self.send(409,{'error':'Turn on search by meaning and finish its scan before starting the comparison test.'});return
                         result=human.lock(data.get('questions'))
@@ -202,8 +193,9 @@ def serve(search,port=8765,open_path='/test',browser=True,runtime=None):
                         delete_index(root);result={'deleted':True};threading.Thread(target=self.server.shutdown,daemon=True).start()
                     else:self.send(404,{'error':'Not found'});return
                 self.send(200,result)
-            except (ValueError,KeyError,TypeError):self.send(400,{'error':'Invalid request or test is locked. Check the current test step.'})
-            except Exception:self.send(500,{'error':'Local operation failed; text omitted'})
+            except ValueError as error:self.send(400,{'error':error_message(error)})
+            except (KeyError,TypeError):self.send(400,{'error':'A required request field is missing or has the wrong type.'})
+            except Exception as error:self.send(500,{'error':error_message(error)})
     try:server=http.server.HTTPServer(('127.0.0.1',port),Handler)
     except OSError as error:
         import errno

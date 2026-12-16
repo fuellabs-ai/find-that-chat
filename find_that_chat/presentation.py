@@ -3,7 +3,7 @@ import json,os,re,shlex,sqlite3
 from datetime import datetime
 from pathlib import Path
 if __package__:
-    from .core import mask
+    from .core import mask, connect
 else:
     from core import mask
 
@@ -82,6 +82,23 @@ def resume_command(app,chat,project,supported):
     if project and Path(project).expanduser().is_dir():
         command='cd -- '+shlex.quote(str(Path(project).expanduser()))+' && '+command
     return command
+
+def continue_command(row,root,supported):
+    """Build the same safe continuation command for every interface, or None."""
+    row=dict(row)
+    file=row.get('file',row.get('path',''))
+    actual=row.get('display_chat') or display_chat_id(row['app'],row['chat'],file)
+    target=resume_target(actual,row.get('parent',''))
+    if not supported or not target:return None
+    project=row.get('display_project')
+    if project is None:project=display_project(row['app'],row['chat'],file,row.get('project',''))
+    if target!=actual:
+        db=connect(root,readonly=True)
+        try:
+            parent=db.execute('SELECT project FROM files WHERE app=? AND chat=? LIMIT 1',(row['app'],target)).fetchone()
+            if parent:project=parent['project']
+        finally:db.close()
+    return resume_command(row['app'],target,project,True)
 
 class Presentation:
     def __init__(self,root,session_index=None):

@@ -4,18 +4,19 @@ from pathlib import Path
 if __package__:
     from .core import ROOT, Encoder, index, secure_root, connect, discover, delete_index
     from .download import ensure_model, SetupError, DownloadCancelled, MANIFEST, CACHE, INSTALL_COMMAND, cached_model, remove_model, prepare_index
-    from .search import Search, KeywordChunks
+    from ._search import Search, KeywordChunks
     from .server import serve, atomic
     from .progress import ProgressWriter, update as apply_event
 else:
     from core import ROOT, Encoder, index, secure_root, connect, discover, delete_index
     from download import ensure_model, SetupError, DownloadCancelled, MANIFEST, CACHE, INSTALL_COMMAND, cached_model, remove_model, prepare_index
-    from search import Search, KeywordChunks
+    from _search import Search, KeywordChunks
     from server import serve, atomic
     from progress import ProgressWriter, update as apply_event
 
-os.environ.update(HF_HUB_DISABLE_TELEMETRY='1', DO_NOT_TRACK='1', TOKENIZERS_PARALLELISM='false')
-VERSION = '0.1.0'
+from . import __version__ as VERSION
+from .core import private_open
+from .errors import error_message
 
 DOWNLOAD_NETWORK=threading.local()
 
@@ -45,7 +46,12 @@ class Indexer:
         self.preferences=self.root/'search-mode.json'
         try:preferences=json.loads(self.preferences.read_text())
         except (OSError,ValueError):preferences={}
-        self.enabled=preferences.get('meaning') is True
+        # An explicit local model download also opts a new API/terminal user
+        # into finishing that scan on the page. Preserve an explicit UI cancel.
+        try:available=cached_model() if 'meaning' not in preferences else False
+        except SetupError:available=False
+        self.cached_resume=available
+        self.enabled=preferences.get('meaning') is True or available
         self.selected='keyword' if preferences.get('selection')=='keyword' else 'embed'
         try:
             import math
@@ -60,6 +66,14 @@ class Indexer:
         atomic(self.preferences,{'meaning':enabled,'selection':self.selected})
     def keyword_mode(self):
         self.runtime.update(mode='keyword',search=self.keyword,searchable=self.keyword is not None,meaning_available=False)
+    def ready_label(self):
+        from ._indexing import saved_status
+        root=self.root if self.runtime.get('mode')=='embed' else self.keyword_root
+        status=saved_status(root)
+        last=self.runtime.get('_meaning_result',{}) if self.runtime.get('mode')=='embed' else self.runtime.get('last_run',{})
+        note=last.get('note') if last.get('reason')=='space' and status.get('reason')!='space' else status.get('note') or last.get('note')
+        total=status.get('files_found',self.runtime.get('chat_count',0)+(self.runtime.get('older_count',0) if self.older else 0))
+        return note or ('Search ready. New and changed chats are added automatically.' if total else 'No chats found. Open a Claude Code or Codex conversation on this laptop, then come back. Website and app chats cannot be found.')
     def action(self, name):
         if name=='pause':
             self.gate.clear(); self.runtime.update(state='pausing',label='Pausing after the current batch is saved…')
@@ -72,6 +86,7 @@ class Indexer:
                 mode='embed' if name=='use-embed' else 'keyword'
                 self.remember(True,mode)
                 self.runtime.update(mode=mode,search=self.semantic if mode=='embed' else self.keyword)
+                self.runtime['label']=self.ready_label()
             return {'accepted':True,'mode':mode}
         elif name=='enable-model':return self.start_model(True)
         elif name in ('cancel-model','remove-model'):
@@ -93,10 +108,8 @@ class Indexer:
         if self.stop.is_set():raise DownloadCancelled('Stopping scan')
         if self.runtime['state']=='paused':self.runtime['state']='indexing'
     def sources(self):
-        recent=[];older=[];cutoff=time.time()-30*86400
-        for app,path in discover():
-            try:(recent if path.stat().st_mtime>=cutoff else older).append((app,path))
-            except FileNotFoundError:continue
+        from .api import source_groups
+        recent,older=source_groups()
         speed=self.runtime.get('files_per_second')
         self.runtime.update(chat_count=len(recent),older_count=len(older),older_eta_seconds=round(len(older)/speed) if speed else None)
         return recent+older if self.older else recent
@@ -143,15 +156,19 @@ class Indexer:
             def progress(event):
                 apply_event(scan_state,event)
                 self.runtime.update(model_label=scan_state.get('label','Adding chats to search by meaning. Keyword search is available.'),model_done=scan_state.get('done',0),model_total=scan_state.get('total',0))
-            index(encoder,self.sources(),self.root,on_publish=publish,checkpoint=checkpoint,progress=progress)
+            result=index(encoder,self.sources(),self.root,on_publish=publish,checkpoint=checkpoint,progress=progress)
+            from ._readiness import state as auto_state
+            auto_state(self.root,self.sources(),commit=True)
             with self.model_lock:
                 if self.cancel.is_set() or self.stop.is_set():raise DownloadCancelled('Cancelled')
                 self.encoder=encoder;self.remember(True)
-                self.runtime.update(search=self.semantic if self.selected=='embed' else self.keyword,mode=self.selected,meaning_available=True,searchable=True,model_state='ready',model_label='Search by meaning is ready.')
+                self.runtime.update(search=self.semantic if self.selected=='embed' else self.keyword,mode=self.selected,meaning_available=True,searchable=True,model_state='ready',model_label=result.get('note') or 'Search by meaning is ready.')
+                self.runtime['_meaning_result']=result
+                self.runtime['label']=self.ready_label()
         except DownloadCancelled:
             self.keyword_mode();self.runtime.update(model_state='cancelled',model_label='Cancelled. Keyword search is available. Resume when you choose.')
         except Exception as error:
-            self.keyword_mode();self.runtime.update(model_state='error',model_label=str(error) if isinstance(error,SetupError) else 'Model setup stopped. Keyword search is available. Choose Resume to retry.')
+            self.keyword_mode();self.runtime.update(model_state='error',model_label=error_message(error))
         finally:
             with self.model_lock:
                 if self.remove_pending:
@@ -169,7 +186,10 @@ class Indexer:
             self.runtime.update(searchable=True,published_vectors=time.monotonic_ns())
         while not self.stop.is_set():
             self.checkpoint();sources=self.sources();fingerprint=self.fingerprint(sources)
-            if not serve_only and fingerprint!=last:
+            previous=self.runtime.get('last_run',{})
+            import shutil
+            reclaimed=previous.get('reason')=='space' and shutil.disk_usage(self.root).free>=previous.get('retry_free',150_000_000)
+            if not serve_only and (fingerprint!=last or reclaimed):
                 self.runtime.update(state='indexing',label=f'Adding {len(sources):,} saved chats to keyword search…',done=0,total=len(sources),eta_seconds=None,scan_started=time.monotonic())
                 result=index(KeywordChunks(),sources,self.keyword_root,on_publish=publish,checkpoint=self.checkpoint,embed=False,budget_root=self.root,progress=lambda event:apply_event(self.runtime,event))
                 if result.get('files_read'):
@@ -177,14 +197,22 @@ class Indexer:
                     atomic(self.root/'scan-rate.json',{'files_per_second':self.runtime['files_per_second']})
                 self.sources();self.runtime.update(last_run=result);last=fingerprint
                 if self.enabled and restored:self.start_model(False)
-            publish();self.runtime.update(state='ready',label='Search ready. New and changed chats are added automatically.' if sources else 'No chats found. Open a Claude Code or Codex conversation on this laptop, then come back. Website and app chats cannot be found.',eta_seconds=0)
+            publish();self.runtime.update(state='ready',label=self.ready_label(),eta_seconds=0)
             if not restored:
                 restored=True
-                if self.enabled:self.start_model(False)
+                if self.enabled and not (serve_only and self.cached_resume):self.start_model(False)
             if once or serve_only:return
             self.stop.wait(2)
 
 def main():
+    from .api import _platform
+    _platform()
+    if len(sys.argv)>1 and sys.argv[1] in ('search','download-model','remove-model'):
+        network_guard()
+        from .terminal import main as terminal
+        DOWNLOAD_NETWORK.allowed=sys.argv[1]=='download-model'
+        try:return terminal(sys.argv[1:])
+        finally:DOWNLOAD_NETWORK.allowed=False
     parser=argparse.ArgumentParser(prog=INSTALL_COMMAND,formatter_class=argparse.RawDescriptionHelpFormatter,epilog='Requires uv and git. Run again with: '+INSTALL_COMMAND,description='Find your local Claude Code and Codex chats. Starts with the last 30 days; no exports or uploads.')
     parser.add_argument('--version',action='version',version=f'find-that-chat {VERSION}')
     parser.add_argument('--delete-index',action='store_true',help='Ask before deleting only this tool’s index; keep chats and model')
@@ -198,7 +226,7 @@ def main():
     if not 0<=args.port<=65535:parser.error('--port must be between 0 and 65535')
     secure_root()
     import fcntl
-    guard=(ROOT/'process.lock').open('w')
+    guard=private_open(ROOT/'process.lock')
     try:fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:
         if args.delete_index:raise SetupError('The tool is running. Close it before deleting its index.')
@@ -222,7 +250,7 @@ def main():
     def worker():
         try:indexer.run(serve_only=args.serve_only)
         except (SetupError,RuntimeError) as error:
-            runtime.update(state='error',label=str(error) if isinstance(error,SetupError) or str(error).startswith('Estimated index') else f'Indexing stopped. Run {INSTALL_COMMAND} again to resume; check free space and model files.')
+            runtime.update(state='error',label=error_message(error))
         except BaseException:runtime.update(state='error',label=f'Indexing interrupted. Run {INSTALL_COMMAND} again to resume. Your saved progress is safe.')
     thread=threading.Thread(target=worker,daemon=True);thread.start()
     try:serve(None,args.port,'/test' if args.test else '/',not args.no_browser,runtime)
@@ -231,9 +259,14 @@ def main():
         if indexer.model_thread:indexer.model_thread.join(timeout=5)
 
 def cli():
-    try:main()
-    except KeyboardInterrupt:print(f'Stopped. Run {INSTALL_COMMAND} again to resume saved progress.')
+    try:
+        main()
+        sys.stdout.flush()
+    except KeyboardInterrupt:print('Stopped. Run again to resume saved progress.',file=sys.stderr)
+    except BrokenPipeError:
+        # Prevent Python's final stdout flush from producing a second traceback.
+        with open(os.devnull,'w') as sink:os.dup2(sink.fileno(),sys.stdout.fileno())
     except SetupError as error:print(str(error),file=sys.stderr);raise SystemExit(1)
-    except Exception:print(f'Local operation stopped. Check free space and run {INSTALL_COMMAND}; no chat text was logged.',file=sys.stderr);raise SystemExit(1)
+    except Exception as error:print(error_message(error),file=sys.stderr);raise SystemExit(1)
 
 if __name__=='__main__':cli()

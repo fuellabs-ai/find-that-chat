@@ -7,7 +7,16 @@ else:
 class Search:
     def __init__(self, encoder, root):
         self.encoder, self.root = encoder, root
-        db=connect(root)
+        self.parents={}
+        self.ids=[]
+        self.vectors=None
+        self.ready=False
+        if not (root/'index.sqlite3').exists():return
+        db=connect(root,readonly=True)
+        tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {'pieces','files','refs','messages','words'} <= tables:
+            db.close();return
+        self.ready=True
         if encoder is not None:
             import numpy as np
             rows=db.execute('SELECT id,vector FROM pieces WHERE vector IS NOT NULL ORDER BY id').fetchall()
@@ -22,8 +31,10 @@ class Search:
         while chat in self.parents and chat not in seen:
             seen.add(chat);chat=self.parents[chat]
         return chat
-    def run(self, query, method='embed', filters=None):
-        start=time.perf_counter(); db=connect(self.root); filters=filters or {}
+    def run(self, query, method='embed', filters=None, limit=5):
+        start=time.perf_counter()
+        if not self.ready or not (self.root/'index.sqlite3').exists():return [],0.0
+        db=connect(self.root,readonly=True); filters=filters or {}
         if method=='embed':
             import numpy as np
             scores=np.einsum('ij,j->i', self.vectors, self.encoder.encode([query],'query')[0])
@@ -46,11 +57,11 @@ class Search:
                 groups.add(group)
                 out.append(dict(id=group, app=r['app'],chat=r['chat'],parent=r['parent'],title=r['title'],project=r['project'],date=date, file=r['path'],line=r['line'],piece=pid,seq=r['seq'],endseq=r['endseq'],text=r['text']))
                 break
-            if len(out)==5: break
+            if len(out)==limit: break
         db.close()
         return out,round((time.perf_counter()-start)*1000,2)
     def context(self,piece,chat):
-        db=connect(self.root)
+        db=connect(self.root,readonly=True)
         ref=db.execute('SELECT r.* FROM refs r JOIN files f ON f.path=r.file WHERE r.piece=? AND f.chat=? LIMIT 1',(piece,chat)).fetchone()
         if not ref: db.close(); return []
         rows=db.execute('SELECT seq,line,date,role,text FROM messages WHERE file=? AND seq BETWEEN ? AND ? ORDER BY seq',(ref['file'],max(0,ref['seq']-2),ref['endseq']+2)).fetchall()
@@ -58,7 +69,7 @@ class Search:
         return [dict(r,match=ref['seq']<=r['seq']<=ref['endseq']) for r in rows]
 
     def parent_context(self, chat, app, offset=0):
-        db=connect(self.root)
+        db=connect(self.root,readonly=True)
         child=db.execute('SELECT parent FROM files WHERE chat=? AND app=? AND parent!="" LIMIT 1',(chat,app)).fetchone()
         if not child: db.close(); return {'messages':[], 'more':False}
         parent=db.execute('SELECT path,chat FROM files WHERE chat=? AND app=? LIMIT 1',(child['parent'],app)).fetchone()

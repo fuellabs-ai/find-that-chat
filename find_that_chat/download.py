@@ -1,14 +1,17 @@
 """One verified model download. Never reads chats. Partial files survive interruption."""
-import hashlib, json, os, re, shutil, time, urllib.error, urllib.request
+import hashlib, json, os, re, shutil, time, threading, urllib.error, urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
+from . import __version__
+from .errors import FindThatChatError
+from .core import atomic, private_open
 
 MANIFEST = json.loads((Path(__file__).parent/'model_files.json').read_text())
-INSTALL_COMMAND = 'uvx --python 3.12 --from git+https://github.com/fuellabs-ai/find-that-chat@v0.1.0 find-that-chat'
+INSTALL_COMMAND = f'uvx --from git+https://github.com/fuellabs-ai/find-that-chat@v{__version__} find-that-chat'
 CACHE = Path.home()/'.cache/find-that-chat/model-v1'
+SCAN_NOTICE = 'The first scan for search by meaning can take an hour or more if you have a lot of chats. Exact-word search works while it runs, and you can stop and continue later.'
 
-class SetupError(RuntimeError):
-    pass
+SetupError = FindThatChatError
 
 class DownloadCancelled(SetupError):
     pass
@@ -17,13 +20,33 @@ def safe_cache(cache):
     if any(p.is_symlink() and not (str(p) in ('/tmp','/var') and p.resolve()==Path('/private'+str(p))) for p in [cache, *cache.parents]):
         raise SetupError('Model cache cannot use symlinks.')
 
-def cached_model(cache=CACHE):
-    """Validate local files only; never contact the model host."""
+_VERIFIED = {}
+_VERIFY_LOCK = threading.Lock()
+
+def model_stamp(cache=CACHE):
+    """Cheap identity check; replacements, deletions and in-place edits invalidate it."""
     safe_cache(cache)
-    return all(not (cache/item['name']).is_symlink() and
-               (cache/item['name']).is_file() and
-               (cache/item['name']).stat().st_size == item['size'] and
-               filehash(cache/item['name']) == item['sha256'] for item in MANIFEST['files'])
+    stamps=[]
+    for item in MANIFEST['files']:
+        path=cache/item['name']
+        try:st=path.lstat()
+        except FileNotFoundError:return None
+        import stat
+        if not stat.S_ISREG(st.st_mode) or st.st_size!=item['size']:return None
+        stamps.append((item['name'],item['sha256'],st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns))
+    return tuple(stamps)
+
+def cached_model(cache=CACHE):
+    """Hash once per process; subsequently validate local file identities only."""
+    with _VERIFY_LOCK:
+        stamp=model_stamp(cache);key=str(cache)
+        if stamp is None:
+            _VERIFIED.pop(key,None);return False
+        if _VERIFIED.get(key)==stamp:return True
+        if not all(filehash(cache/item['name'])==item['sha256'] for item in MANIFEST['files']):
+            _VERIFIED.pop(key,None);return False
+        if model_stamp(cache)!=stamp:return False
+        _VERIFIED[key]=stamp;return True
 
 def remove_model(cache=CACHE):
     """Remove only this tool's model and partial downloads, never source chats."""
@@ -77,7 +100,7 @@ def prepare_index(root):
     db=connect(root)
     with db:db.execute('UPDATE pieces SET vector=NULL')
     db.close()
-    temporary=marker.with_suffix('.tmp');temporary.write_text(json.dumps(identity));temporary.chmod(0o600);temporary.replace(marker)
+    atomic(marker,identity)
 
 def filehash(path):
     h = hashlib.sha256()
@@ -102,6 +125,7 @@ def ensure_model(cache=CACHE, progress=None, cancel=None):
     # Refuse symlinks, including parent directories, before creating or replacing files.
     if any(p.is_symlink() and not (str(p) in ('/tmp','/var') and p.resolve()==Path('/private'+str(p))) for p in [cache, *cache.parents]): raise SetupError('Model cache cannot use symlinks.')
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+    cache.chmod(0o700)
     for item in MANIFEST['files']:
         checkpoint()
         target = cache/item['name']; part = target.with_suffix(target.suffix+'.part')
@@ -118,7 +142,6 @@ def ensure_model(cache=CACHE, progress=None, cancel=None):
             rate = (n-initial)/elapsed
             event = {'state':'downloading','label':f"Downloading {item['name']}: {n/1e6:.1f} / {item['size']/1e6:.1f} MB",'done':n,'total':item['size'],'eta_seconds':round((item['size']-n)/rate) if rate else None}
             if progress: progress(event)
-            else: print(event['label'], flush=True)
         if offset == item['size'] and filehash(part) == item['sha256']:
             part.replace(target); continue
         request = urllib.request.Request(base+item['name'],headers={'Range':f'bytes={offset}-','Accept-Encoding':'identity'} if offset else {'Accept-Encoding':'identity'})
@@ -130,7 +153,7 @@ def ensure_model(cache=CACHE, progress=None, cancel=None):
                 if response.status == 206:
                     if not response.headers.get('Content-Range','').startswith(f'bytes {offset}-'): raise SetupError('Download range mismatch. Choose Resume to retry.')
                 else: offset = 0; initial = 0
-                with part.open('ab' if offset else 'wb') as f:
+                with private_open(part,'ab' if offset else 'wb') as f:
                     last = 0
                     while True:
                         checkpoint()

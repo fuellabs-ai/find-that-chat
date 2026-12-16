@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 import urllib.request
 
-from find_that_chat import core, download, main, search
+from find_that_chat import core, download, main, _search as search
 
 
 class Release(unittest.TestCase):

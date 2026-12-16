@@ -16,7 +16,7 @@ async function poll(){try{
  $('#older').hidden=!!s.older_enabled||!s.older_count||!['ready','indexing','pausing','paused'].includes(s.state);
  $('#older-estimate').textContent=$('#older').hidden?'':`${plural(s.older_count,'older chat')} · ${estimate(s.older_eta_seconds)}`;
  $('#pause-scan').hidden=!scanning;$('#pause-scan').textContent=s.state==='paused'?'Resume scan':s.state==='pausing'?'Pausing…':'Pause scan';$('#pause-scan').disabled=s.state==='pausing';$('#pause-scan').dataset.paused=String(s.state==='paused');
- if(s.state==='error'){$('#progress-title').textContent='Setup or scan stopped';$('#progress-label').textContent=s.label||'The local index could not finish. Check free space and the model cache, then run uvx --python 3.12 --from git+https://github.com/fuellabs-ai/find-that-chat@v0.1.0 find-that-chat again.';enable(!!s.searchable);}
+ if(s.state==='error'){$('#progress-title').textContent='Setup or scan stopped';$('#progress-label').textContent=s.label||'The local index could not finish. Run find-that-chat again to see the cause.';enable(!!s.searchable);}
  else {
  enable(s.state==='ready'||!!s.searchable);
  $('#progress-title').textContent=s.state==='downloading'?'Downloading the search model':s.state==='paused'?'Scan paused':s.searchable?'Search is ready. Chats are still being added.':'Building your local index';
@@ -26,14 +26,14 @@ async function poll(){try{
  if(s.state==='ready'||s.searchable&&s.published_vectors!==generation){await meta();generation=s.published_vectors;}
  }
  setTimeout(poll,700);
- }catch{enable(false);status.textContent='The local server is unavailable. Run uvx --python 3.12 --from git+https://github.com/fuellabs-ai/find-that-chat@v0.1.0 find-that-chat, then reload this page.';}}
+ }catch{enable(false);status.textContent='The local server is unavailable. Run find-that-chat, then reload this page.';}}
 $('#older').onclick=async()=>{try{await api('/api/older',{});$('#older').hidden=true;}catch(e){status.textContent=e.message;}};
 $('#pause-scan').onclick=async()=>{try{await api($('#pause-scan').dataset.paused==='true'?'/api/resume-scan':'/api/pause',{});}catch(e){status.textContent=e.message;}};
 
 poll();
 $('#search').onsubmit=async e=>{e.preventDefault();if(!ready||busy)return;busy=true;enable(true);searched=true;showDemo(false);status.textContent='Searching on this computer…';$('#count').textContent='';try{const filters=Object.fromEntries(['app','project','after','before'].map(k=>[k,$('#'+k).value]));const x=await api('/api/search',{query:$('#query').value,filters});widget.render(x.chats);lastResultMode=x.mode||lastState.mode;modelStatus(lastState);$('#results').hidden=!x.chats.length;$('#empty').hidden=!!x.chats.length;$('#count').textContent=x.chats.length?`${x.chats.length} possible conversations`:'';status.textContent='';}catch{status.textContent='Search could not finish. Check the local server and try again.';}finally{busy=false;enable(true);}};
 $('#reset-filters').onclick=()=>{for(const k of ['app','project','after','before'])$('#'+k).value='';$('#search').requestSubmit();};
-$('#delete').onclick=async()=>{if(!confirm('Delete only ~/.find-that-chat/, including test progress? Original chat files stay in place.'))return;try{await api('/api/delete',{confirm:'delete my index'});document.querySelector('main').replaceChildren(node('h1','Index deleted'),node('p','The local server has stopped. Original chat files were not changed.'));}catch{status.textContent='Could not delete the index. Run uvx --python 3.12 --from git+https://github.com/fuellabs-ai/find-that-chat@v0.1.0 find-that-chat and try again.';}};
+$('#delete').onclick=async()=>{if(!confirm('Delete only ~/.find-that-chat/, including test progress? Original chat files stay in place.'))return;try{await api('/api/delete',{confirm:'delete my index'});document.querySelector('main').replaceChildren(node('h1','Index deleted'),node('p','The local server has stopped. Original chat files were not changed.'));}catch{status.textContent='Could not delete the index. Run find-that-chat and try again.';}};
 document.addEventListener('keydown',e=>{const editing=e.target.matches('input,textarea,select');if(e.key==='/'&&!editing){e.preventDefault();$('#query').focus();$('#query').select();}else if(e.key==='Escape'&&widget.opened){e.preventDefault();widget.back();}else if((!editing||e.target.id==='query'&&(e.key==='ArrowDown'||e.key==='ArrowUp'))&&searched&&!$('#results').hidden){if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();widget.move(e.key==='ArrowDown'?1:-1);}else if(e.key==='Enter'&&!e.target.matches('button,summary,a')){e.preventDefault();widget.open(widget.active,true);}}});
 
 function modelStatus(s){

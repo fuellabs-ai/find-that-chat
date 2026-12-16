@@ -6,7 +6,6 @@ MODEL = 'harims95/hobbylm-embed-140m'
 REVISION = 'ea708cee107818fa0c1871eebd26d82a1e3fb1aa'
 ROOT = Path.home() / '.find-that-chat'
 LIMIT = 500_000_000
-os.umask(0o077)
 
 def digest(s):
     return hashlib.sha256(s.encode()).hexdigest()
@@ -48,7 +47,7 @@ def text_blocks(content, counts):
         else: counts['non_visible_block'] += 1
     return '\n'.join(parts)
 
-def parse(path, app):
+def parse(path, app, *, state=None, sink=None, checkpoint=None):
     """Only called on fixtures during development; real callers consume counts only."""
     counts = collections.Counter()
     meta = dict(chat=path.stem, title='', project='', date='', parent='')
@@ -57,10 +56,17 @@ def parse(path, app):
         meta['parent'] = path.parent.parent.name
     messages, seen_ids = [], set()
     last_key, last_type, last_date = None, None, None
+    state=state or {}
+    meta.update(state.get('meta',{}));counts.update(state.get('counts',{}))
+    seen_ids=set(state.get('seen',[]))
+    last_key,last_type,last_date=state.get('last',(None,None,None))
     # A bounded readline discards oversized records without allocating their contents.
     with path.open('rb') as f:
-        line_no = 0
+        f.seek(state.get('offset',0));line_no=state.get('line',0)
         while True:
+            if checkpoint:
+                checkpoint(dict(offset=f.tell(),line=line_no,meta=meta,counts=dict(counts),
+                                seen=seen_ids,last=(last_key,last_type,last_date)))
             raw = f.readline(16_000_001)
             if not raw: break
             line_no += 1
@@ -137,7 +143,7 @@ def parse(path, app):
             if not text: continue
             key = digest(role+'\0'+text)
             date = str(r.get('timestamp') or meta['date'])
-            identity_key=str(identity)+'|'+key if identity else None
+            identity_key=digest(str(identity))+'|'+key if identity else None
             origin=typ+':'+str(p.get('type','')) if app=='codex' and isinstance(typ,str) else typ
             alias_key=digest(role+'\0'+re.sub(r'\s+',' ',text).strip())
             alias=(app=='codex' and alias_key==last_key and origin!=last_type)
@@ -147,7 +153,9 @@ def parse(path, app):
             if identity_key: seen_ids.add(identity_key)
             last_key,last_type,last_date=alias_key,origin,date
             if not meta['date']: meta['date'] = date
-            messages.append(dict(role=role, text=text, line=line_no, date=date or '', key=key))
+            message=dict(role=role, text=text, line=line_no, date=date or '', key=key)
+            if sink:sink(message)
+            else:messages.append(message)
             counts['messages_kept'] += 1
     for k in meta: meta[k] = mask(str(meta[k]))
     for m in messages: m['date'] = str(m['date'])
@@ -175,7 +183,9 @@ class Encoder:
                 import onnxruntime as ort
                 ort.disable_telemetry_events()
                 opts = ort.SessionOptions()
-                opts.intra_op_num_threads = min(4, os.cpu_count() or 2)
+                # Three workers avoid excess synchronization for the smaller
+                # token-budgeted batches while retaining CPU throughput.
+                opts.intra_op_num_threads = min(3, os.cpu_count() or 2)
                 opts.inter_op_num_threads = 1
                 self.model = ort.InferenceSession(str(self.directory/self.model_file), opts, providers=['CPUExecutionProvider'])
     def chunks(self, text):
@@ -186,16 +196,34 @@ class Encoder:
             yield text[offsets[start][0]:offsets[end-1][1]]
             if end == len(offsets): break
     def encode(self, texts, kind='passage'):
+        """Embed in input order, with at most 1,024 padded tokens per batch."""
         import numpy as np
-        self.load()
         if not texts: return np.zeros((0,512), dtype=np.float32)
-        enc = self.truncated.encode_batch([kind+': '+t for t in texts])
-        n = max(len(e.ids) for e in enc)
-        ids = np.array([e.ids+[0]*(n-len(e.ids)) for e in enc], dtype=np.int64)
-        attention = np.array([[1]*len(e.ids)+[0]*(n-len(e.ids)) for e in enc], dtype=np.int64)
-        with self.lock:
-            out = self.model.run(['embedding'], {'input_ids':ids, 'attention_mask':attention})[0]
-        return np.asarray(out / np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-12), dtype=np.float32)
+        return np.concatenate([vectors for _,vectors in self.iter_encode(texts,kind)],axis=0)
+    def iter_encode(self, texts, kind='passage', checkpoint=None):
+        """Yield (offset, vectors); allow saves/cancellation between native batches."""
+        import numpy as np
+        if checkpoint:checkpoint()
+        self.load()
+        # Serial tokenization preserves the same tokens without starting Rayon,
+        # which otherwise emits warnings when a host program later forks.
+        enc = [self.truncated.encode(kind+': '+t) for t in texts]
+        start=0
+        while start<len(enc):
+            end=start;n=0
+            while end<len(enc) and end-start<8:
+                longest=max(n,len(enc[end].ids))
+                if (end-start+1)*longest>1024:break
+                n=longest;end+=1
+            if checkpoint:checkpoint()
+            batch=enc[start:end]
+            ids = np.array([e.ids+[0]*(n-len(e.ids)) for e in batch], dtype=np.int64)
+            attention = np.array([[1]*len(e.ids)+[0]*(n-len(e.ids)) for e in batch], dtype=np.int64)
+            with self.lock:
+                out = self.model.run(['embedding'], {'input_ids':ids, 'attention_mask':attention})[0]
+            vectors=np.asarray(out / np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-12), dtype=np.float32)
+            yield start,vectors
+            start=end
 
 def secure_root(root=ROOT):
     if root.is_symlink(): raise RuntimeError('Index directory cannot be a symlink')
@@ -204,11 +232,37 @@ def secure_root(root=ROOT):
         if p.is_symlink(): raise RuntimeError('Index files cannot be symlinks')
         if p.is_file(): p.chmod(0o600)
 
-def connect(root=ROOT):
+def private_open(path, mode='w'):
+    """Create private files atomically, without changing the process umask."""
+    flags = os.O_WRONLY | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0)
+    flags |= os.O_APPEND if 'a' in mode else os.O_TRUNC
+    fd = os.open(path, flags, 0o600)
+    os.fchmod(fd, 0o600)
+    return os.fdopen(fd, mode)
+
+def atomic(path, data):
+    """Replace a private JSON file; unique temporary names allow concurrent readers."""
+    import tempfile
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix='.'+path.name)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(data, stream, ensure_ascii=False)
+            stream.flush(); os.fsync(stream.fileno())
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+def connect(root=ROOT, *, readonly=False):
+    if readonly:
+        db = sqlite3.connect((root/'index.sqlite3').as_uri()+'?mode=ro', uri=True, timeout=2)
+        db.row_factory = sqlite3.Row
+        return db
     secure_root(root)
+    with private_open(root/'index.sqlite3', 'ab'): pass
     db = sqlite3.connect(root/'index.sqlite3')
     db.row_factory = sqlite3.Row
-    db.execute('PRAGMA max_page_count=110000')
+    if not db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchone():
+        db.execute('PRAGMA auto_vacuum=FULL')
     db.executescript('''PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON; PRAGMA temp_store=MEMORY;
     CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, app TEXT, chat TEXT, parent TEXT, title TEXT, project TEXT, date TEXT, size INTEGER, mtime INTEGER, stats TEXT);
     CREATE TABLE IF NOT EXISTS messages(file TEXT REFERENCES files(path) ON DELETE CASCADE, seq INTEGER, line INTEGER, date TEXT, role TEXT, text TEXT, PRIMARY KEY(file,seq));
@@ -247,102 +301,10 @@ def turns(messages):
 def disk_size(root=ROOT):
     return sum(p.stat().st_size for p in root.rglob('*') if p.is_file() and not p.is_symlink())
 
-def index(encoder, sources=None, root=ROOT, on_publish=None, checkpoint=None, embed=True, budget_root=None, progress=None):
-    def emit(event):
-        print(json.dumps(event),flush=True)
-        if progress:progress(event)
-    started = time.perf_counter(); db = connect(root); budget_root=budget_root or root
-    if (root/'test-state.json').exists():
-        db.close(); return {'frozen_for_human_test':True, 'seconds':round(time.perf_counter()-started,3)}
-    sources = list(discover() if sources is None else sources)
-    before = {str(p): (p.stat().st_size,p.stat().st_mtime_ns) for _,p in sources}
-    known = {r['path']:(r['size'],r['mtime']) for r in db.execute('SELECT * FROM files')}
-    changed = sorted([(a,p) for a,p in sources if known.get(str(p)) != before[str(p)]], key=lambda item:before[str(item[1])][1], reverse=True)
-    chunk_cache=collections.OrderedDict(); cache_bytes=0; cache_hits=0
-    def chunks(text):
-        nonlocal cache_bytes,cache_hits
-        key=digest(text)
-        if key in chunk_cache:
-            cache_hits+=1;chunk_cache.move_to_end(key);return chunk_cache[key][0]
-        result=tuple(encoder.chunks(text));cost=sum(len(c.encode()) for c in result)
-        if cost<=8_000_000:
-            while chunk_cache and cache_bytes+cost>8_000_000:
-                _,(_,old_cost)=chunk_cache.popitem(last=False);cache_bytes-=old_cost
-            chunk_cache[key]=(result,cost);cache_bytes+=cost
-        return result
-    # Metadata-only upper bound: do not parse every chat before publishing the first.
-    estimate=disk_size(budget_root)+2_000_000+sum(before[str(p)][0]*12+65536 for _,p in changed)
-    if checkpoint: checkpoint()
-    emit({'estimated_index_bytes':estimate,'files_found':len(sources),'files_to_read':len(changed),'index_limit_bytes':LIMIT})
-    if estimate>LIMIT:
-        db.close();raise RuntimeError('Estimated index exceeds 500 MB. Delete the index or reduce saved chat history.')
-    if __package__:
-        from .download import check_space
-    else:
-        from download import check_space
-    check_space(root, estimate)
-    with db:
-        for p in set(known)-set(before): db.execute('DELETE FROM files WHERE path=?',(p,))
-        db.execute('DELETE FROM pieces WHERE id NOT IN (SELECT piece FROM refs)')
-    embedded=0
-    def embed_pending():
-        nonlocal embedded
-        if not embed:
-            if on_publish:on_publish()
-            return
-        pending=db.execute('SELECT count(*) FROM pieces WHERE vector IS NULL').fetchone()[0]
-        if not pending:return
-        emit({'estimated_index_bytes':disk_size(budget_root)+pending*2304+2_000_000,'pieces_to_embed':pending})
-        if disk_size(budget_root)+pending*2304+2_000_000>LIMIT:raise RuntimeError('Estimated index exceeds 500 MB')
-        if hasattr(encoder,'load'):encoder.load()
-        from concurrent.futures import ThreadPoolExecutor,as_completed
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            while True:
-                rows=db.execute('SELECT id,text FROM pieces WHERE vector IS NULL ORDER BY id LIMIT 96').fetchall()
-                if not rows:break
-                rows=sorted(rows,key=lambda r:len(r['text']))
-                for wave in range(0,len(rows),8):
-                    if checkpoint: checkpoint()
-                    jobs={pool.submit(encoder.encode,[r['text'] for r in rows[i:i+8]]):rows[i:i+8] for i in range(wave,min(wave+8,len(rows)),8)}
-                    for future in as_completed(jobs):
-                        batch=jobs[future];vectors=future.result()
-                        with db:db.executemany('UPDATE pieces SET vector=? WHERE id=?',[(v.tobytes(),r['id']) for v,r in zip(vectors,batch)])
-                        embedded+=len(batch)
-                        if on_publish:on_publish()
-                    emit({'pieces_embedded':embedded,'of':embedded+db.execute('SELECT count(*) FROM pieces WHERE vector IS NULL').fetchone()[0],'elapsed_seconds':round(time.perf_counter()-started,1)})
-                    if disk_size(budget_root)>LIMIT:raise RuntimeError('500 MB budget reached')
-    for n,(app,path) in enumerate(changed,1):
-        if checkpoint: checkpoint()
-        if not path.exists(): continue
-        meta, messages, counts = parse(path,app)
-        with db:
-            db.execute('DELETE FROM files WHERE path=?',(str(path),))
-            db.execute('INSERT INTO files VALUES(?,?,?,?,?,?,?,?,?,?)',(str(path),app,meta['chat'],meta['parent'],meta['title'],meta['project'],meta['date'],*before[str(path)],json.dumps(dict(counts))))
-            for i,m in enumerate(messages): db.execute('INSERT INTO messages VALUES(?,?,?,?,?,?)',(str(path),i,m['line'],m['date'],m['role'],m['text']))
-            for first,last,text in turns(messages):
-                for chunk in chunks(text):
-                    h=digest(chunk)
-                    db.execute('INSERT OR IGNORE INTO pieces(hash,text) VALUES(?,?)',(h,chunk))
-                    pid=db.execute('SELECT id FROM pieces WHERE hash=?',(h,)).fetchone()[0]
-                    db.execute('INSERT OR IGNORE INTO refs VALUES(?,?,?,?)',(pid,str(path),first,last))
-            db.execute('DELETE FROM pieces WHERE id NOT IN (SELECT piece FROM refs)')
-            if disk_size(budget_root) > LIMIT: raise RuntimeError('500 MB budget exceeded during parsing; stopped')
-        if n==1 or n%10==0 or n==len(changed): emit({'files_read':n,'of':len(changed)})
-        # Commit and publish the newest chat first, then bounded groups of older files.
-        if n==1 or n==len(changed) or db.execute('SELECT count(*) FROM pieces WHERE vector IS NULL').fetchone()[0]>=96:embed_pending()
-    embed_pending()
-    if on_publish:on_publish(force=True)
-    stats=collections.Counter()
-    for r in db.execute('SELECT stats FROM files'): stats.update(json.loads(r[0]))
-    unchanged=active=missing=0
-    for p,st in before.items():
-        try:
-            now=Path(p).stat()
-            if (now.st_size,now.st_mtime_ns)==st: unchanged+=1
-            else: active+=1
-        except FileNotFoundError: missing+=1
-    result={'embedding_backend':'onnx_cpu' if embed else 'keyword_fts5','exact_turn_chunk_cache_hits':cache_hits,'embedding_batch_size':8,'embedding_workers':1,'sources_newest_first':True,'files_found':len(sources),'files_read':len(changed),'files_deleted':len(set(known)-set(before)), 'pieces_kept':db.execute('SELECT count(*) FROM pieces').fetchone()[0], 'duplicate_pieces':db.execute('SELECT count(*) FROM refs').fetchone()[0]-db.execute('SELECT count(*) FROM pieces').fetchone()[0], 'counts':dict(stats),'seconds':round(time.perf_counter()-started,3),'index_bytes':disk_size(budget_root),'sources_unchanged':unchanged,'sources_active_or_changed':active,'sources_disappeared':missing}
-    db.close(); return result
+def index(encoder, sources=None, root=ROOT, on_publish=None, checkpoint=None, embed=True, budget_root=None, progress=None, time_budget=None):
+    """Index newest first, within real shared storage and optional elapsed budgets."""
+    from ._indexing import run_index
+    return run_index(encoder,sources,root,on_publish,checkpoint,embed,budget_root or root,progress,time_budget)
 
 def version():
     here=Path(__file__).parent

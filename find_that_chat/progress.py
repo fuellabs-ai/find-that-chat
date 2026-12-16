@@ -13,6 +13,7 @@ class ProgressWriter:
     def flush(self):self.stream.flush()
 
 def update(state,event):
+    if event.get('note'):state.update(label=event['note'])
     if 'files_found' in event:
         state.update(chat_count=event['files_found'],files_to_read=event.get('files_to_read',0),files_completed=0)
     if 'files_read' in event and 'of' in event:
