@@ -3,7 +3,7 @@
   <div class="setup-copy">
     <p class="setup-eyebrow">ON YOUR LAPTOP</p>
     <h2 id="setup-title">Set up once. <br>Find it again.</h2>
-    <p class="setup-intro">One paste installs the tool, downloads HobbyLM and starts your first scan.</p>
+    <p class="setup-intro">One paste installs the tool and HobbyLM, then opens your app in a browser tab.</p>
     <div class="setup-steps" role="tablist" aria-label="See how to use find-that-chat" aria-orientation="vertical">
       <button id="setup-tab" class="setup-step" role="tab" type="button" aria-selected="true" aria-controls="setup-panel" tabindex="0"><span class="step-number">01</span><span><strong>Set up once</strong><small>The tool + the 145 MB local model.</small></span><span class="step-arrow" aria-hidden="true">↗</span></button>
       <button id="search-tab" class="setup-step" role="tab" type="button" aria-selected="false" aria-controls="search-panel" tabindex="-1"><span class="step-number">02</span><span><strong>Find what you remember</strong><small>Ask in your own words.</small></span><span class="step-arrow" aria-hidden="true">↗</span></button>
@@ -15,11 +15,13 @@
     <div class="terminal-caption"><span id="terminal-step-label">01 / SETUP</span><button id="terminal-copy" type="button" data-copy="install-command" aria-label="Copy setup commands"><span class="terminal-copy-icon" aria-hidden="true">⧉</span><span class="copy-label">Copy setup</span></button></div>
     <div class="terminal-stage">
       <section id="setup-panel" role="tabpanel" aria-labelledby="setup-tab" tabindex="0">
+        <p class="terminal-instruction">Paste into a Terminal shell and press Return.</p>
         <pre class="terminal-command"><span class="terminal-prompt" aria-hidden="true">$</span><code id="install-command">uv tool install --python 3.12 \
   "git+https://github.com/fuellabs-ai/find-that-chat@v0.3.0" &amp;&amp;
 uv tool run --from find-that-chat ftc download-model --yes --scan &amp;&amp;
 uv tool run --from find-that-chat ftc</code></pre>
-        <div class="terminal-output"><p><span class="terminal-tick" aria-hidden="true">↳</span> HobbyLM downloads once. It stays local.</p><p><span class="terminal-tick" aria-hidden="true">↳</span> The scan runs in the background.</p><p class="terminal-success"><span class="terminal-tick" aria-hidden="true">↳</span> Your browser opens. Exact words work first.</p></div>
+        <div class="terminal-output"><p><span class="terminal-tick" aria-hidden="true">↳</span> HobbyLM downloads once. It stays local.</p><p><span class="terminal-tick" aria-hidden="true">↳</span> The scan runs in the background.</p><p class="terminal-success"><span class="terminal-tick" aria-hidden="true">↳</span> Your app opens in a new browser tab.</p></div>
+        <p class="terminal-instruction terminal-browser-note">Keep Terminal open. If the tab doesn’t open, use the local URL printed in Terminal. Exact-word search works while the scan runs.</p>
       </section>
       <section id="search-panel" role="tabpanel" aria-labelledby="search-tab" tabindex="0" hidden>
         <pre class="terminal-command"><span class="terminal-prompt" aria-hidden="true">$</span><code id="terminal-search-command">uv tool run --from find-that-chat ftc "why were people logged out"</code></pre>
@@ -27,12 +29,13 @@ uv tool run --from find-that-chat ftc</code></pre>
       </section>
       <section id="continue-panel" role="tabpanel" aria-labelledby="continue-tab" tabindex="0" hidden>
         <pre class="terminal-command"><span class="terminal-prompt" aria-hidden="true">$</span><code id="terminal-open-command">uv tool run --from find-that-chat ftc</code></pre>
-        <div class="terminal-output"><p class="terminal-success"><span class="terminal-tick" aria-hidden="true">↳</span> Open the matching conversation in your browser.</p></div>
+        <div class="terminal-output"><p class="terminal-success"><span class="terminal-tick" aria-hidden="true">↳</span> Your app opens in a browser tab. Select a conversation.</p></div>
         <div class="terminal-handoff"><div><span class="handoff-label">Copy resume command</span><p>Paste in Terminal to continue that session.</p></div><div><span class="handoff-label">Download .md</span><p>Take the indexed transcript into a new chat.</p></div></div>
       </section>
     </div>
+    <div class="app-launch"><div><strong>Already installed?</strong><p>Run in Terminal to open your app.</p><code id="app-open-command">uv tool run --from find-that-chat ftc</code></div><button id="app-open-copy" type="button" data-copy="app-open-command" aria-label="Copy command to open your app"><span class="copy-label">Copy open command</span></button></div>
+    <p class="terminal-feedback" id="terminal-feedback" role="status" aria-live="polite"></p>
     <footer class="terminal-footer"><span>EXAMPLE WALKTHROUGH</span><span>Runs when you paste it.</span></footer>
-    <span class="terminal-feedback" id="terminal-feedback" role="status" aria-live="polite"></span>
   </div>
   <p class="setup-requirements">Requires <a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a> and Git. Tested on macOS. Linux is untested.</p>
   <p class="setup-wait">The first meaning scan can take an hour or more. Exact-word search works while it runs. Progress is saved.</p>

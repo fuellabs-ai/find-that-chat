@@ -41,7 +41,11 @@ for(const button of document.querySelectorAll('[data-copy]'))button.onclick=asyn
   await navigator.clipboard.writeText(text);
   if(button.dataset.copy!==target)return;
   label.textContent='Copied';
-  feedback.textContent='Commands copied. Paste them into Terminal to run them.';
+  feedback.textContent=target==='install-command'
+   ?'Copied. Paste into a Terminal shell and press Return. Your browser opens after setup.'
+   :target==='terminal-open-command'||target==='app-open-command'
+    ?'Copied. Run in Terminal to open your app in a browser tab.'
+    :'Copied. Run in Terminal to see search results.';
  }catch{
   if(button.dataset.copy!==target)return;
   label.textContent='Select & copy';
