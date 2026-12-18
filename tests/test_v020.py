@@ -29,6 +29,10 @@ from find_that_chat import api, core, download, main
 from find_that_chat._search import Search, KeywordChunks
 from find_that_chat.terminal import terminal_text
 
+def session_headers(url):
+    with urllib.request.urlopen(url+'/api/session') as response:token=json.load(response)['token']
+    return {'Origin':url,'Content-Type':'application/json','X-FTC-Token':token}
+
 
 def invented(home, app='claude', n=1, text='repair the purple sprocket', old=False):
     text += f' Topic {n}.'
@@ -346,6 +350,7 @@ class Model(unittest.TestCase):
         question = 'Why do users keep getting logged out?'
         self.assertFalse(ftc.search(question, by='words'))
         events = []
+        ftc.refresh(by='meaning', progress=events.append)
         matches = ftc.search(question, by='meaning', progress=events.append)
         self.assertEqual(matches[0].chat_id, '10000000-0000-4000-8000-000000000001')
         self.assertEqual([row.chat_id for row in matches], ['10000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002'])
@@ -433,14 +438,15 @@ with urllib.request.urlopen(os.environ['FIND_THAT_CHAT_MODEL_URL']+'tokenizer.js
                 raise KeyboardInterrupt
         with patch.object(api,'ROOT',root):
             with self.assertRaises(KeyboardInterrupt):
-                ftc.search('browser',by='meaning',progress=stop)
+                ftc.refresh(by='meaning',progress=stop)
             db=core.connect(root,readonly=True)
             try:
                 saved=db.execute('SELECT count(*) FROM pieces WHERE vector IS NOT NULL').fetchone()[0]
             finally: db.close()
             self.assertGreater(saved,0)
             later=[]
-            matches=ftc.search('browser',by='meaning',progress=later.append)
+            ftc.refresh(by='meaning',progress=later.append)
+            matches=ftc.search('browser',by='meaning')
             self.assertEqual(len(matches),2)
             self.assertLess(sum(e.get('pieces_embedded',0) for e in later),len(matches))
 
@@ -472,7 +478,7 @@ with urllib.request.urlopen(os.environ['FIND_THAT_CHAT_MODEL_URL']+'tokenizer.js
                 else: self.fail('web index did not become ready: '+json.dumps(status))
                 for filters in ({},{'app':'claude'},{'project':str(self.home/'project with spaces'),'after':'2026-12-01','before':'2026-12-01'}):
                     request=urllib.request.Request(url+'/api/search',json.dumps({'query':'browser','filters':filters}).encode(),
-                                                   headers={'Origin':url,'Content-Type':'application/json'})
+                                                   headers=session_headers(url))
                     with urllib.request.urlopen(request) as response: web=json.load(response)
                     python=ftc.search('browser',by=mode,**filters)
                     args=['search','browser','--by',mode,'--json']

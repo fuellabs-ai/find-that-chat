@@ -42,7 +42,7 @@ try:
         time.sleep(.02)
     else:raise AssertionError(status)
     request=urllib.request.Request(url+'/api/search',json.dumps({'query':'browser','filters':{}}).encode(),
-                                   headers={'Origin':url,'Content-Type':'application/json'})
+                                   headers={'Origin':url,'Content-Type':'application/json','X-FTC-Token':json.load(urllib.request.urlopen(url+'/api/session'))['token']})
     with urllib.request.urlopen(request) as response:web=json.load(response)
     cli=subprocess.run([sys.executable,'-m','find_that_chat.main','search','browser','--json','--no-refresh'],
                        env=os.environ.copy(),capture_output=True,text=True,timeout=30)
@@ -50,7 +50,7 @@ try:
     terminal=json.loads(cli.stdout);assert terminal['mode']=='words'
     assert [r['chat_id'] for r in terminal['results']]==[r.chat_id for r in initial[:5]]
     assert [r['display_chat'] for r in web['chats']]==[r.chat_id for r in initial[:5]]
-    assert 'Searched by exact words. Search by meaning is ' in cli.stderr
+    assert 'Search by words. Search by meaning is ' in cli.stderr
 finally:
     page.send_signal(signal.SIGINT);out,err=page.communicate(timeout=15)
     assert page.returncode==0,err
@@ -59,7 +59,7 @@ info=state(core.ROOT,api._sources())
 assert later.mode==info['mode']
 assert later.mode!='meaning' or info['percent']>=95
 if later.mode=='words':assert len(later)==200
-assert info['covered']>1
+assert info['covered']==1,'search unexpectedly started meaning work'
 assert before==[hashlib.sha256(path.read_bytes()).hexdigest() for path in paths]
 print(json.dumps(dict(chats=200,raw_bytes=sum(path.stat().st_size for path in paths),initial_mode=initial.mode,
                      initial_hits=len(initial),initial_note=initial.note,later_mode=later.mode,later_hits=len(later),

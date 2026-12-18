@@ -1,0 +1,8 @@
+Original procedural fern image — CC0 1.0 Universal
+
+Source: tools/generate_fern.py, deterministic seed 148, in this repository.
+The image is generated entirely in code. No external photo or artwork is used.
+The creator dedicates the generated fern.jpg image to the public domain under
+CC0 1.0 Universal: https://creativecommons.org/publicdomain/zero/1.0/
+You may copy, modify and distribute it, including commercially, without asking.
+The generator and application code retain the repository's Apache-2.0 licence.

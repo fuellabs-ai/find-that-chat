@@ -1,136 +1,134 @@
 # find-that-chat
 
-Find saved Claude Code and Codex conversations from a local web page, your terminal, or Python. Start with exact words; turn on search by meaning when you choose.
+Find the Claude Code or Codex conversation where you already fixed it. Read the original messages, resume that session or save a Markdown transcript.
 
-Install in your project's virtual environment (Python 3.10–3.14; Git required):
+## Install and use
 
-```sh
-pip install "find-that-chat @ git+https://github.com/fuellabs-ai/find-that-chat@v0.2.0"
-```
-
-Open the web page:
+Requires [uv](https://docs.astral.sh/uv/getting-started/installation/) and Git. Tested on macOS. Linux is untested; Windows is unsupported.
 
 ```sh
-find-that-chat
+uv tool install --python 3.12 "git+https://github.com/fuellabs-ai/find-that-chat@v0.3.0"
 ```
 
-Search from the terminal:
+Open the app. Running it again opens the existing app:
 
 ```sh
-find-that-chat search "why did people keep getting logged out?"
+ftc
 ```
 
-Use Python:
+If uv’s tool directory is not on your shell’s PATH yet, open the app with `uv tool run --from find-that-chat ftc`. The same prefix works for the commands below.
+
+Search from your terminal:
+
+```sh
+ftc "why were people logged out"
+```
+
+For Python, install into your Python environment as well:
+
+```sh
+pip install "find-that-chat @ git+https://github.com/fuellabs-ai/find-that-chat@v0.3.0"
+```
 
 ```sh
 python - <<'PY'
 from find_that_chat import search
 
-results = search("session", by="words")
-print(results.mode, results.note)
-for hit in results:
+for hit in search("session expired"):
     print(hit.title, hit.resume_command)
 PY
 ```
 
-Turn on search by meaning with a one-time **145 MB** download:
+The old `find-that-chat` command works identically. Open a result to read one conversation. The folder name and app in the header identify its source.
+
+- **Copy resume command** copies a command for Claude Code or Codex. Paste it in Terminal and press Enter to resume. The command changes to the project folder when available. The reader indicates when only the parent session can be resumed.
+- **Download .md** saves the selected chat’s indexed messages, including earlier and later pages. Review the text for private details, then attach the file or paste its contents into a new chat for context. This file omits anything skipped during indexing, including successful tool output.
+
+## Search by meaning
+
+Exact-word search needs no model. Download the optional 145 MB model explicitly:
 
 ```sh
-find-that-chat download-model
+ftc download-model
 ```
 
 The first scan for search by meaning can take an hour or more if you have a lot of chats. Exact-word search works while it runs, and you can stop and continue later.
 
-It asks first; `--yes` skips the question. You can also choose **Turn on search by meaning** on the page, with Cancel and Resume. From Python, call `download_model()` explicitly. Powered by [HobbyLM-Embed (140M)](https://huggingface.co/harims95/hobbylm-embed-140m).
-
-The page scans chats modified in the last 30 days. **Add older chats** remembers your choice for all three interfaces. Newest chats are indexed first. Meaning updates get about 20 seconds per terminal or Python search, then search uses what is ready. Auto keeps exact words fresh and available until meaning covers at least 95% of the selected chats. At the storage limit, it compares meaning with exact-word coverage instead. Its note shows readiness and how to finish: search again, call `refresh()` in Python, or leave the page running. Saved work continues on the next call, including partway through a large file.
-
-The two indexes share a real 500 MB disk limit, including temporary SQLite files. Space is reserved for rollback journals. When full, older indexed chats are removed first to make room for new ones. If storage or disk space runs out, saved matches remain searchable and the remaining scan pauses; it does not retry the same blocked work on every search. Source chats are never changed.
-
-Tested on **macOS**. **Linux is untested.** Windows is unsupported because file locking uses `fcntl` and gives a clear error.
-
-## What stays on your laptop
-
-The tool reads `~/.claude/projects/` and `$CODEX_HOME/sessions/` (default `~/.codex/sessions/`). Private indexes live in `~/.find-that-chat/`; model files live in `~/.cache/find-that-chat/model-v1/`. Fonts and page assets are local. There is no telemetry. Only an explicit model download can use the network in the Python API. The web page and terminal block outbound networking except during that download.
-
-The API leaves your environment, umask, networking, signals and logging alone. **Chat text returned by `search()` goes wherever the caller's own code sends it.** Common secret formats are masked; the masker cannot recognize every possible secret. Resume commands are quoted and displayed, never executed by this tool.
-
-## Use the model in your own app
-
-This complete example uses the same local model without indexing chats:
+Finish the scan with progress (Ctrl+C stops safely):
 
 ```sh
-python - <<'PY'
-from find_that_chat import download_model, embed
-
-download_model()  # Explicit download; reuses verified local files afterwards.
-questions = embed(["How can I recover my account?"], kind="query")
-passages = embed(["Reset your password from account settings."], kind="passage")
-print(questions.dtype, questions.shape)  # float32, (1, 512)
-print(questions @ passages.T)  # similarity, not confidence
-PY
+ftc scan
 ```
 
-The full model checksum is verified once per process. Size, modification time and inode are checked on later calls; changed or replaced files are verified again.
+Or request a low-priority background scan. It survives closing the terminal and exits when finished; it installs no service:
+
+```sh
+ftc scan --background
+ftc scan --status
+ftc scan --stop
+```
+
+Searches answer from saved progress. After the first word index, they spend about one second adding new or changed chats to exact-word search. They never start a meaning scan. Auto uses words until at least 95% of selected chats are completely embedded, then remembers that choice so new arrivals do not toggle modes. At the storage limit it compares with word-covered chats. Use `ftc scan` again to add new chats to meaning search, or `refresh()` for a full Python update.
+
+## Privacy
+
+Local chat files are read-only. The app binds to `127.0.0.1` with Host, Origin and session-token checks. No telemetry or chat uploads. After installation, only explicit model downloads contact a model host. The website's labelled, made-up sample uses our server; installed search runs on your laptop.
+
+The index is in `~/.find-that-chat/`; the model is in `~/.cache/find-that-chat/model-v1/`. Common secret formats are masked before indexing. Masking cannot recognize every secret; review text before sharing it. Python results go wherever your own code sends them.
 
 ## Limits
 
-Only saved local Claude Code and Codex files are supported; either app alone works. Website/app chats and deleted files cannot be found. First-time meaning indexing can take a while. Text uses `query: ` / `passage: ` prefixes, 512-token truncation and normalized vectors. The model, masking and ranking are unchanged. Resume needs the relevant CLI installed; a missing project folder omits `cd` from its command.
+Saved Claude Code and Codex chats only, initially the last 30 days. Add older chats in Settings. Normal website/app conversations and deleted chats are unavailable. Results are possible matches, not generated answers. HobbyLM-Embed is built for English.
 
-While the page or another writer is updating an index, searches read saved progress. A first scan may still have no saved matches. Free disk space to resume a disk-space pause. A capacity pause is reconsidered when sources change, the limit changes, or index space is reclaimed.
+The two indexes share a real 500 MB limit, including temporary database files. Newest chats are indexed first; oldest indexed chats leave first when room is needed. Storage or disk-space stops keep saved search working. Sources are never deleted. Inference batches have at most 1,024 padded tokens: two full-length texts, or more short texts, up to eight.
 
 ## Reference
 
-`search(query, *, by="auto", limit=5, app=None, project=None, after=None, before=None, refresh=True, progress=None)` returns a list of frozen `SearchResult` dataclasses with `.mode` (`"words"` or `"meaning"`) and optional `.note`. With a saved model, `auto` refreshes words and spends the normal update budget on meaning while waiting for 95% complete coverage. At capacity, that threshold uses chats covered by words. Once qualified, auto stays on meaning as new chats arrive, separately for recent-only and older-inclusive history. Readiness is coverage, not confidence. `meaning` requires the model and searches whatever is embedded so far; `words` always uses exact words. `refresh=False` reads saved results only.
-
-Each match has `title`, `app`, `project`, `date`, `asked`, `text`, `chat_id`, `file`, `line`, `resume_command` (or `None`), and `to_dict()`. Scores are not exposed as confidence. `app` is `"claude"` or `"codex"`; `project` matches a full path. Dates are inclusive `YYYY-MM-DD` result filters and never shrink the index.
-
-`refresh(*, by="auto", progress=None)` does the full update of the selected index. With `auto`, it finishes both words and meaning until meaning qualifies. Both calls accept a callback receiving count-only progress dictionaries. Invalid inputs raise `ValueError`; operational failures raise `FindThatChatError` with the actual cause. Storage pauses return partial results and a note instead of failing the search. The API never calls `sys.exit()`.
-
-`embed(texts, kind="query")` accepts an iterable of strings and returns normalized float32 vectors of shape `(len(texts), 512)`. Use `kind="passage"` for content to match. `download_model(progress=None)` explicitly downloads and verifies the model and returns its directory.
-
-Inference batches use at most 1,024 padded tokens: at most two 512-token texts, or up to eight short texts. Existing saved vectors are reused.
-
-Terminal filters and JSON output:
+`ftc "question"` is shorthand for `ftc search "question"`. Exact reserved first arguments (`search`, `scan`, `download-model`, `remove-model`) are subcommands. A quoted question such as `"scan the old session issue"` is a question. For a question that is exactly a reserved word, use:
 
 ```sh
-find-that-chat search "session" --by words --app codex --limit 10 --json
+ftc search -- scan
 ```
 
-JSON stdout contains `mode` and `results`; notes and progress go to stderr. Other options are `--project "/path/with spaces"`, `--after 2026-01-01`, `--before 2026-12-31`, and `--no-refresh`.
+`search` supports `--by auto|words|meaning`, `--limit`, `--app claude|codex`, `--project`, inclusive `--after`/`--before` dates, `--json` and `--no-refresh`. Filters change results, not the selected source history. A short stderr line names the actual search mode. Explicit meaning searches whatever vectors are saved.
 
-For an existing uv project using a supported Python version:
+App options: `--no-browser`, `--port`, `--serve-only`, `--index-only`, `--test`, `--version`, `--delete-index`. Settings includes appearance, older chats, scan controls, removal and links to the optional comparison test and how-it-works example.
+
+Python: `search(query, *, by="auto", limit=5, app=None, project=None, after=None, before=None, refresh=True, progress=None)` returns a list with `.mode` and `.note`. Each frozen result has `title`, `app`, `project`, `date`, `asked`, `text`, `chat_id`, `file`, `line`, `resume_command`, and `to_dict()`. `refresh=False` only reads saved progress. `refresh(by="auto", progress=None)` finishes selected indexes; another writer returns a skipped note. `download_model(progress=None)` is the only network operation. `embed(texts, kind="query")` returns normalized float32 `(n, 512)` vectors; kind is `query` or `passage`. Invalid input raises `ValueError`; local setup failures raise `FindThatChatError`. Progress callbacks contain counts, never chat text.
+
+`download-model --yes` skips the download question without starting a scan. `--scan` explicitly starts one afterwards. Interactive download asks separately before background work. Scan status, counts and a private count-only log are saved in the index directory. A crashed scan can be resumed with `ftc scan`.
+
+To install a later release, use its tag in the install command with `--reinstall`. To reinstall this version:
 
 ```sh
-uv add "find-that-chat @ git+https://github.com/fuellabs-ai/find-that-chat@v0.2.0"
+uv tool install --reinstall --python 3.12 "git+https://github.com/fuellabs-ai/find-that-chat@v0.3.0"
 ```
 
-For a one-off search:
+Remove the model and index separately (index deletion asks first):
 
 ```sh
-uvx --from git+https://github.com/fuellabs-ai/find-that-chat@v0.2.0 find-that-chat search "question"
+ftc remove-model
+ftc --delete-index
 ```
 
-`--no-browser`, `--port`, `--index-only`, `--serve-only`, `--test`, `--help`, and `--version` remain available.
-
-## Removing it
-
-Remove the optional model and partial downloads:
+Uninstall the command; your original chats, index and model are kept:
 
 ```sh
-find-that-chat remove-model
+uv tool uninstall find-that-chat
 ```
 
-Stop the page before deleting the index. Deletion asks first and keeps source chats:
-
-```sh
-find-that-chat --delete-index
-```
-
-Then remove the package:
+If you also installed the Python package:
 
 ```sh
 pip uninstall find-that-chat
 ```
 
-[Report an issue](https://github.com/fuellabs-ai/find-that-chat/issues) using made-up chats only.
+[Model card](https://huggingface.co/harims95/hobbylm-embed-140m) · [Code](https://github.com/fuellabs-ai/find-that-chat) · [Model docs](https://fuellabs.in/docs/embed)
+
+## Website and development
+
+The product website is in `website/`. It includes the same workspace assets as the installed app and a fictional sample corpus. Private chat data, model weights, indexes and internal reports are excluded from this repository.
+
+Tests use disposable HOME and CODEX_HOME directories and fictional chats. Set `FTC_TEST_MODEL_DIR` to a verified local copy of the model files to run the real-model checks. Browser checks use `FTC_PLAYWRIGHT` and `FTC_CHROMIUM` to locate Playwright and Chromium.
+
+The public demo can be served with `python3 website/serve.py --host example.com` behind an HTTPS reverse proxy. It binds to loopback and forwards only validated search questions to an existing local embedding service. It has no private-chat search routes. Set `--upstream` to that local embedding endpoint.

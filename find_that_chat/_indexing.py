@@ -1,5 +1,5 @@
 """Resumable newest-first indexing with one measured disk budget for both indexes."""
-import collections
+import contextlib
 import errno
 import json
 from pathlib import Path
@@ -8,10 +8,16 @@ import sqlite3
 import threading
 import time
 
-from . import core
+from . import _locks, core
 
-WRITE_LOCK = threading.RLock()
+WRITE_LOCKS = {}
+WRITE_LOCKS_GUARD = threading.Lock()
+BUSY_NOTE = 'The web page or another search is updating the index; reading saved progress.'
 SPACE_RESERVE = 150_000_000
+
+def _write_lock(root):
+    """One writer per index inside this process; the two indexes are independent."""
+    with WRITE_LOCKS_GUARD:return WRITE_LOCKS.setdefault(root,threading.RLock())
 
 def _existing(path):
     if path.is_symlink() or path.parent.is_symlink():
@@ -40,6 +46,8 @@ def saved_status(root):
             ready=db.execute('SELECT count(DISTINCT file) FROM refs r JOIN pieces p ON p.id=r.piece'+(' WHERE vector IS NOT NULL' if result.get('embed') else '')).fetchone()[0]
             complete=db.execute('SELECT count(*) FROM files').fetchone()[0]
             result['note']=f"{ready:,} of {result['files_found']:,} newest chats searchable; {complete:,} chats scanned. "+result['note'].partition('. ')[2]
+            if result.get('reason')=='time' and result.get('embed'):
+                result['note']=f'{ready:,} of {result["files_found"]:,} newest chats searchable. Meaning scan paused; run ftc scan or refresh() to finish.'
         return result
     finally: db.close()
 
@@ -47,14 +55,32 @@ def saved_status(root):
 class Budget:
     """Reserve a full rollback journal as well as the database's measured pages.
 
-    A single writer owns this budget. DELETE journals have at most one copy of
-    each original page, plus record/sector headers; 1% and 64 KiB cover those.
-    FULL auto-vacuum reclaims deleted pages at commit without a second disk DB.
+    Each index has one owner, and storage.lock admits one commit at a time, so
+    sizes cannot change between measuring and writing. DELETE journals have at
+    most one copy of each original page, plus record/sector headers; 1% and
+    64 KiB cover those. FULL auto-vacuum reclaims deleted pages at commit
+    without a second disk DB.
     """
-    def __init__(self, db, root, budget_root):
+    def __init__(self, db, root, budget_root, deadline=None):
         self.db, self.root, self.base = db, root, budget_root
+        self.deadline = deadline
         self.evicted = 0
         self.floor = 0
+
+    def remaining(self, most):
+        if self.deadline is None:return most
+        left=max(.05,self.deadline-time.monotonic())
+        return left if most is None else min(most,left)
+
+    @contextlib.contextmanager
+    def storage(self):
+        with _locks.storage(self.base,self.remaining(None)) as acquired:
+            if not acquired:raise Paused('time')
+            yield
+
+    def owners(self, stack, roots):
+        """Take every index this thread may change; a scan's index is never waited for."""
+        return [root for root in roots if stack.enter_context(_locks.owner(self.base,root,self.remaining(5)))]
 
     def allowance(self):
         other = core.disk_size(self.base) - (self.root/'index.sqlite3').stat().st_size
@@ -73,7 +99,26 @@ class Budget:
         largest=max(p.stat().st_size for p in self.base.rglob('index.sqlite3'))
         return SPACE_RESERVE + int(largest*1.01) + 65536
 
+    def oversized(self):
+        paths=sorted(self.base.rglob('index.sqlite3'))
+        if core.disk_size(self.base)+max(path.stat().st_size for path in paths)*1.01+65536>core.LIMIT:return True
+        for path in paths:
+            db=core.connect(path.parent,readonly=True)
+            try:
+                if db.execute('PRAGMA auto_vacuum').fetchone()[0]!=1:return True
+            finally:db.close()
+        return False
+
     def upgrade(self):
+        if not self.oversized():return
+        roots=[path.parent for path in sorted(self.base.rglob('index.sqlite3'))]
+        with contextlib.ExitStack() as stack:
+            # Both indexes are rewritten. If a scan owns one, it has already
+            # done this, or will; max_page_count still caps this writer.
+            if len(self.owners(stack,roots))<len(roots):return
+            with self.storage():self._upgrade()
+
+    def _upgrade(self):
         paths=sorted(self.base.rglob('index.sqlite3'))
         total=core.disk_size(self.base)
         largest=max(path.stat().st_size for path in paths)
@@ -122,9 +167,18 @@ class Budget:
                 db.execute('DELETE FROM staged_messages WHERE file=?',(path,))
                 db.execute('DELETE FROM pending_files WHERE path=?',(path,))
 
+    def remove(self, path):
+        with self.storage():self.delete(self.db,path)
+
     def evict(self, incoming):
+        others=[path.parent for path in sorted(self.base.rglob('index.sqlite3')) if path.parent!=self.root]
+        with contextlib.ExitStack() as stack:
+            roots=[self.root,*self.owners(stack,others)]
+            with self.storage():return self._evict(incoming,roots)
+
+    def _evict(self, incoming, roots):
         candidates=[]
-        for path in sorted(self.base.rglob('index.sqlite3')):
+        for path in sorted(root/'index.sqlite3' for root in roots):
             db = self.db if path.parent == self.root else core.connect(path.parent)
             try:
                 row=db.execute('SELECT path,mtime FROM files WHERE mtime<? ORDER BY mtime,path LIMIT 1',(incoming,)).fetchone()
@@ -141,7 +195,7 @@ class Budget:
         else: db=core.connect(root)
         try:
             if db.execute('PRAGMA auto_vacuum').fetchone()[0] != 1:
-                Budget(db,root,self.base).upgrade()
+                Budget(db,root,self.base,self.deadline).upgrade()
             self.delete(db,path)
         finally:
             if db is not self.db: db.close()
@@ -151,9 +205,10 @@ class Budget:
     def write(self, operation, incoming=0):
         while True:
             if shutil.disk_usage(self.base).free < self.space_needed(): raise Paused('space')
-            self.configure()
             try:
-                with self.db: operation()
+                with self.storage():
+                    self.configure()
+                    with self.db: operation()
                 return
             except sqlite3.OperationalError as error:
                 if 'full' not in str(error).lower(): raise
@@ -168,7 +223,8 @@ class Budget:
 
 def run_index(encoder, sources, root, on_publish, checkpoint, embed, base, progress, time_budget):
     started=time.monotonic()
-    with WRITE_LOCK:
+    deadline=started+time_budget if time_budget is not None else None
+    with _write_lock(root):
         existing=base
         while not existing.exists():existing=existing.parent
         if shutil.disk_usage(existing).free < SPACE_RESERVE+65536:
@@ -183,27 +239,32 @@ def run_index(encoder, sources, root, on_publish, checkpoint, embed, base, progr
             if on_publish:on_publish()
             if progress:progress({'note':note})
             return dict(reason='space',note=note,files_read=0,seconds=0,retry_free=SPACE_RESERVE+65536,limit=core.LIMIT)
-        # Reclaim legacy space before even creating the other index's schema.
-        # Opening these connections does not run schema/configuration writes.
-        paths=sorted(base.rglob('index.sqlite3')) if base.exists() else []
-        if paths:
-            existing_db=_existing(paths[0])
-            try:Budget(existing_db,paths[0].parent,base).upgrade()
-            finally:existing_db.close()
-        db=core.connect(root)
+        core.secure_root(base)
+        db=None
         try:
-            remaining=max(0,time_budget-(time.monotonic()-started)) if time_budget is not None else None
-            return _run(db,encoder,sources,root,on_publish,checkpoint,embed,base,progress,remaining)
-        finally: db.close()
+            # Reclaim legacy space before even creating the other index's schema.
+            # Opening these connections does not run schema/configuration writes.
+            paths=sorted(base.rglob('index.sqlite3'))
+            if paths:
+                existing_db=_existing(paths[0])
+                try:Budget(existing_db,paths[0].parent,base,deadline).upgrade()
+                finally:existing_db.close()
+            with Budget(None,root,base,deadline).storage():db=core.connect(root)
+            return _run(db,encoder,sources,root,on_publish,checkpoint,embed,base,progress,time_budget,deadline)
+        except Paused:
+            # Another commit outlasted this search's budget before it could start.
+            return dict(skipped=True,reason='time',note=BUSY_NOTE,files_read=0,seconds=time.monotonic()-started)
+        finally:
+            if db is not None:db.close()
 
 
-def _run(db,encoder,sources,root,on_publish,checkpoint,embed,base,progress,time_budget):
-    started=time.monotonic(); deadline=started+time_budget if time_budget is not None else None
+def _run(db,encoder,sources,root,on_publish,checkpoint,embed,base,progress,time_budget,deadline):
+    started=time.monotonic()
     if (root/'test-state.json').exists():return {'frozen_for_human_test':True,'seconds':0}
-    budget=Budget(db,root,base)
+    budget=Budget(db,root,base,deadline)
     budget.upgrade()
     # Small resumable state lives inside the same bounded, private database.
-    db.executescript('''
+    with budget.storage():db.executescript('''
     CREATE TABLE IF NOT EXISTS pending_files(path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, state TEXT);
     CREATE TABLE IF NOT EXISTS staged_messages(file TEXT,seq INTEGER,line INTEGER,date TEXT,role TEXT,text TEXT,PRIMARY KEY(file,seq));
     CREATE TABLE IF NOT EXISTS scan_status(id INTEGER PRIMARY KEY,value TEXT);
@@ -260,7 +321,7 @@ def _run(db,encoder,sources,root,on_publish,checkpoint,embed,base,progress,time_
     try:
         # Deletions reclaim physical pages on commit, across restarts and upgrades.
         pending_paths={row[0] for row in db.execute('SELECT path FROM pending_files')}
-        for path in (set(known)|pending_paths)-set(before):Budget.delete(db,path)
+        for path in (set(known)|pending_paths)-set(before):budget.remove(path)
         finish_pending()
         for app,path in changed:
             guard();name=str(path);size,mtime=before[name]
@@ -269,7 +330,7 @@ def _run(db,encoder,sources,root,on_publish,checkpoint,embed,base,progress,time_
             if mtime<=budget.floor:raise Paused('capacity')
             pending=db.execute('SELECT * FROM pending_files WHERE path=?',(name,)).fetchone()
             if pending and (pending['size'],pending['mtime'])!=(size,mtime):
-                with db:
+                with budget.storage(),db:
                     db.execute('DELETE FROM staged_messages WHERE file=?',(name,))
                     db.execute('DELETE FROM pending_files WHERE path=?',(name,))
                 pending=None
@@ -291,17 +352,18 @@ def _run(db,encoder,sources,root,on_publish,checkpoint,embed,base,progress,time_
                 guard()
             meta,_,counts=core.parse(path,app,state=state,sink=buffer.append,checkpoint=save)
             save(latest,True)
+            # Tokenize before the commit, which other searches may be waiting for.
+            messages=db.execute('SELECT role,text FROM staged_messages WHERE file=? ORDER BY seq',(name,)).fetchall()
+            pieces=[(first,last,core.digest(chunk),chunk) for first,last,text in core.turns(messages) for chunk in encoder.chunks(text)]
+            del messages
             def install():
                 db.execute('DELETE FROM files WHERE path=?',(name,))
                 db.execute('INSERT INTO files VALUES(?,?,?,?,?,?,?,?,?,?)',(name,app,meta['chat'],meta['parent'],meta['title'],meta['project'],meta['date'],size,mtime,_dump(dict(counts))))
                 db.execute('INSERT INTO messages SELECT file,seq,line,date,role,text FROM staged_messages WHERE file=? ORDER BY seq',(name,))
-                messages=db.execute('SELECT role,text FROM staged_messages WHERE file=? ORDER BY seq',(name,)).fetchall()
-                for first,last,text in core.turns(messages):
-                    for chunk in encoder.chunks(text):
-                        h=core.digest(chunk)
-                        db.execute('INSERT OR IGNORE INTO pieces(hash,text) VALUES(?,?)',(h,chunk))
-                        pid=db.execute('SELECT id FROM pieces WHERE hash=?',(h,)).fetchone()[0]
-                        db.execute('INSERT OR IGNORE INTO refs VALUES(?,?,?,?)',(pid,name,first,last))
+                for first,last,h,chunk in pieces:
+                    db.execute('INSERT OR IGNORE INTO pieces(hash,text) VALUES(?,?)',(h,chunk))
+                    pid=db.execute('SELECT id FROM pieces WHERE hash=?',(h,)).fetchone()[0]
+                    db.execute('INSERT OR IGNORE INTO refs VALUES(?,?,?,?)',(pid,name,first,last))
                 db.execute('DELETE FROM pieces WHERE id NOT IN (SELECT piece FROM refs)')
                 db.execute('DELETE FROM staged_messages WHERE file=?',(name,))
                 db.execute('DELETE FROM pending_files WHERE path=?',(name,))
@@ -317,7 +379,8 @@ def _run(db,encoder,sources,root,on_publish,checkpoint,embed,base,progress,time_
     if reason=='time':
         pending=db.execute('SELECT size,state FROM pending_files LIMIT 1').fetchone()
         partial=f" Current chat: {json.loads(pending['state']).get('offset',0):,} of {pending['size']:,} bytes read." if pending else ''
-        note=prefix+partial+' Update paused after about 20 seconds. Search again to continue, run refresh() in Python, or leave the web page running to finish.'
+        duration=max(1,round(time_budget or 1));unit='second' if duration==1 else 'seconds'
+        note=prefix+partial+f' Update paused after about {duration} {unit}. Search again to continue exact-word updates; run ftc scan or refresh() in Python to finish search by meaning.'
     elif reason=='capacity':note=prefix+f' Index storage limit reached ({core.LIMIT/1e6:g} MB including temporary database files). Oldest indexed chats are removed first. Remaining chats are paused until space is reclaimed, the limit changes, or new chats arrive.'
     elif reason=='space':note=prefix+' Low disk space: indexing paused; saved matches remain available. Free disk space, then refresh or search again.'
     elif budget.evicted:note=prefix+' Oldest indexed chats were removed to leave room for newer chats.'
@@ -327,7 +390,9 @@ def _run(db,encoder,sources,root,on_publish,checkpoint,embed,base,progress,time_
             'pieces_kept':db.execute('SELECT count(*) FROM pieces').fetchone()[0]}
     # Leave control-page headroom even at the storage ceiling. Low-space stops
     # occur with a reserve left, so this small durable marker can still be saved.
-    with db:db.execute('INSERT OR REPLACE INTO scan_status VALUES(1,?)',(_dump(result),))
+    # A busy disk only delays this note; the chats above are already committed.
+    with contextlib.suppress(Paused):
+        with budget.storage(),db:db.execute('INSERT OR REPLACE INTO scan_status VALUES(1,?)',(_dump(result),))
     result['index_bytes']=core.disk_size(base)
     publish()
     if note:emit({'note':note})

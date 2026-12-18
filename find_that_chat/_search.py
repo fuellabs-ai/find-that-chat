@@ -5,8 +5,9 @@ else:
     from core import connect
 
 class Search:
-    def __init__(self, encoder, root):
+    def __init__(self, encoder, root, *, selected=None):
         self.encoder, self.root = encoder, root
+        self.selected=selected
         self.parents={}
         self.ids=[]
         self.vectors=None
@@ -33,6 +34,7 @@ class Search:
         return chat
     def run(self, query, method='embed', filters=None, limit=5):
         start=time.perf_counter()
+        selected=self.selected
         if not self.ready or not (self.root/'index.sqlite3').exists():return [],0.0
         db=connect(self.root,readonly=True); filters=filters or {}
         if method=='embed':
@@ -47,6 +49,10 @@ class Search:
         for pid,score in ranked:
             rows=db.execute('''SELECT f.*,r.seq,r.endseq,p.text,m.line,m.date AS match_date FROM refs r JOIN files f ON f.path=r.file JOIN pieces p ON p.id=r.piece LEFT JOIN messages m ON m.file=r.file AND m.seq=r.seq WHERE r.piece=? ORDER BY f.date,f.path''',(pid,)).fetchall()
             for r in rows:
+                # Expiry/deletion changes selection immediately, without a
+                # meaning re-index. Scores and ordering of selected rows stay
+                # exactly the same. None preserves saved-index internal usage.
+                if selected is not None and r['path'] not in selected:continue
                 if filters.get('app') and r['app']!=filters['app']: continue
                 if filters.get('project') and filters['project']!=r['project']: continue
                 date=(r['match_date'] or r['date'])[:10]

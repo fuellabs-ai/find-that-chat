@@ -1,7 +1,8 @@
 'use strict';
 const $=s=>document.querySelector(s), status=$('#status');
 function node(tag,text,cls){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;}
-async function api(path,data){const r=await fetch(path,data===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});const out=await r.json();if(!r.ok)throw Error(out.error||'Local request failed');return out;}
+let token;
+async function api(path,data){if(!token)token=(await (await fetch('/api/session',{cache:'no-store'})).json()).token;const r=await fetch(path,data===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json','X-FTC-Token':token},body:JSON.stringify(data)});const out=await r.json();if(!r.ok)throw Error(out.error||'Local request failed');return out;}
 function failed(e){status.textContent=e.message;}
 function labelDate(s){try{return new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'}).format(new Date(s));}catch{return 'Date unavailable';}}
 function preview(text){const parts=text.split(/\n\nassistant:\s*/);text=(parts.length>1?parts.slice(1).join('\n\n'):text).replace(/^(?:user|assistant|error):\s*/,'');const marker=text.match(/##\s+My request:\s*/i);if(marker)text=text.slice(marker.index+marker[0].length);else if(/#\s+Context from my IDE setup:/i.test(text))return 'Editor context omitted.';return text.trim().split('\n').filter(x=>x.trim()).slice(0,3).join('\n');}

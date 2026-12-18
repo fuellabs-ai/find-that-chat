@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>find-that-chat — Find the chat where you fixed it</title><meta name="description" content="Search saved Claude Code and Codex conversations, read the original exchange, and continue it. A local tool by Fuel Labs."><link rel="icon" href="data:,"><link rel="stylesheet" href="/embedtools/find-that-chat/landing.css"><script type="module" src="/embedtools/find-that-chat/page.js"></script></head><body><header class="product-header"><a class="wordmark" href="/embedtools/find-that-chat/">find-that-chat</a><nav aria-label="Main"><a href="#install">Install</a><a href="https://github.com/fuellabs-ai/find-that-chat">GitHub</a><a class="byline" href="https://fuellabs.in">by Fuel Labs</a></nav></header><main><section class="hero" id="install"><div class="hero-copy"><h1>Find the chat <br>where you fixed it.</h1><p class="intro">Search your Claude Code and Codex conversations. <br>Read the original exchange. Pick up where you left off.</p></div><figure class="hero-nature nature-art" id="hero-nature"><figcaption>FICTIONAL PASSAGES / 01–72</figcaption></figure><section class="setup-guide" aria-labelledby="setup-title">
+  <div class="setup-copy">
+    <p class="setup-eyebrow">ON YOUR LAPTOP</p>
+    <h2 id="setup-title">Set up once. <br>Find it again.</h2>
+    <p class="setup-intro">One paste installs the tool, downloads HobbyLM and starts your first scan.</p>
+    <div class="setup-steps" role="tablist" aria-label="See how to use find-that-chat" aria-orientation="vertical">
+      <button id="setup-tab" class="setup-step" role="tab" type="button" aria-selected="true" aria-controls="setup-panel" tabindex="0"><span class="step-number">01</span><span><strong>Set up once</strong><small>The tool + the 145 MB local model.</small></span><span class="step-arrow" aria-hidden="true">↗</span></button>
+      <button id="search-tab" class="setup-step" role="tab" type="button" aria-selected="false" aria-controls="search-panel" tabindex="-1"><span class="step-number">02</span><span><strong>Find what you remember</strong><small>Ask in your own words.</small></span><span class="step-arrow" aria-hidden="true">↗</span></button>
+      <button id="continue-tab" class="setup-step" role="tab" type="button" aria-selected="false" aria-controls="continue-panel" tabindex="-1"><span class="step-number">03</span><span><strong>Keep the conversation going</strong><small>Resume the session or save a .md file.</small></span><span class="step-arrow" aria-hidden="true">↗</span></button>
+    </div>
+  </div>
+  <div class="setup-terminal">
+    <header class="terminal-bar"><span class="terminal-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>Terminal</span><span class="terminal-shell">zsh</span></header>
+    <div class="terminal-caption"><span id="terminal-step-label">01 / SETUP</span><button id="terminal-copy" type="button" data-copy="install-command" aria-label="Copy setup commands"><span class="terminal-copy-icon" aria-hidden="true">⧉</span><span class="copy-label">Copy setup</span></button></div>
+    <div class="terminal-stage">
+      <section id="setup-panel" role="tabpanel" aria-labelledby="setup-tab" tabindex="0">
+        <pre class="terminal-command"><span class="terminal-prompt" aria-hidden="true">$</span><code id="install-command">uv tool install --python 3.12 \
+  "git+https://github.com/fuellabs-ai/find-that-chat@v0.3.0" &amp;&amp;
+uv tool run --from find-that-chat ftc download-model --yes --scan &amp;&amp;
+uv tool run --from find-that-chat ftc</code></pre>
+        <div class="terminal-output"><p><span class="terminal-tick" aria-hidden="true">↳</span> HobbyLM downloads once. It stays local.</p><p><span class="terminal-tick" aria-hidden="true">↳</span> The scan runs in the background.</p><p class="terminal-success"><span class="terminal-tick" aria-hidden="true">↳</span> Your browser opens. Exact words work first.</p></div>
+      </section>
+      <section id="search-panel" role="tabpanel" aria-labelledby="search-tab" tabindex="0" hidden>
+        <pre class="terminal-command"><span class="terminal-prompt" aria-hidden="true">$</span><code id="terminal-search-command">uv tool run --from find-that-chat ftc "why were people logged out"</code></pre>
+        <div class="terminal-result"><p class="terminal-result-meta">CODEX <span>web-app · 12 Oct 2026</span></p><h3>Sessions ending too soon</h3><p>The session library expects <mark>milliseconds</mark>.<br>The value 604800 became about ten minutes.</p><p class="terminal-result-rule">The original exchange, ready to read.</p></div>
+      </section>
+      <section id="continue-panel" role="tabpanel" aria-labelledby="continue-tab" tabindex="0" hidden>
+        <pre class="terminal-command"><span class="terminal-prompt" aria-hidden="true">$</span><code id="terminal-open-command">uv tool run --from find-that-chat ftc</code></pre>
+        <div class="terminal-output"><p class="terminal-success"><span class="terminal-tick" aria-hidden="true">↳</span> Open the matching conversation in your browser.</p></div>
+        <div class="terminal-handoff"><div><span class="handoff-label">Copy resume command</span><p>Paste in Terminal to continue that session.</p></div><div><span class="handoff-label">Download .md</span><p>Take the indexed transcript into a new chat.</p></div></div>
+      </section>
+    </div>
+    <footer class="terminal-footer"><span>EXAMPLE WALKTHROUGH</span><span>Runs when you paste it.</span></footer>
+    <span class="terminal-feedback" id="terminal-feedback" role="status" aria-live="polite"></span>
+  </div>
+  <p class="setup-requirements">Requires <a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a> and Git. Tested on macOS. Linux is untested.</p>
+  <p class="setup-wait">The first meaning scan can take an hour or more. Exact-word search works while it runs. Progress is saved.</p>
+</section>
+
+<a class="powered" href="https://huggingface.co/harims95/hobbylm-embed-140m">Powered by HobbyLM-Embed (140M)</a></section><section class="product-view" aria-labelledby="sample-title"><div class="view-label"><h2 id="sample-title">Try it with made-up chats</h2><span>Interactive view of the app</span></div><iframe src="/embedtools/find-that-chat/sample.html" title="find-that-chat app with made-up conversations" id="product-app" loading="eager"></iframe><p class="sample-privacy">This sample search uses our server. The installed tool keeps your chats on your laptop.</p><details class="technical-disclosure" id="technical-details">
+  <summary>Technical details &amp; limitations<span class="disclosure-indicator" aria-hidden="true"></span></summary>
+  <dl class="technical-content">
+    <div><dt>What it can find</dt><dd>Saved Claude Code and Codex conversations on this computer. Starts with the last 30 days. Add older chats in Settings. Website and app chats, deleted conversations and chats on other computers are unavailable.</dd></div>
+    <div><dt>Requirements</dt><dd>uv, Git and Python 3.10–3.14. The setup command uses Python 3.12. Tested on macOS. Linux is untested. Windows is unsupported.</dd></div>
+    <div><dt>The model</dt><dd>HobbyLM-Embed (140M), built for English. The 145 MB model downloads once and runs locally on your CPU using int8 ONNX. No GPU, API key or helper LLM. Exact-word search uses SQLite; meaning search compares passage embeddings. Results show original messages.</dd></div>
+    <div><dt>The first scan</dt><dd>Search by meaning can take an hour or more to prepare for a large history. Exact-word search works while it runs. You can pause and resume. Saved work is reused. New chats enter exact-word search automatically. Run another meaning scan to add them there.</dd></div>
+    <div><dt>Storage</dt><dd>The word and meaning indexes share a 500 MB limit, including temporary database files. Newest chats come first. Older indexed chats may be removed to make room, while saved search keeps working. Original chat files are kept.</dd></div>
+    <div><dt>Privacy</dt><dd>The installed tool reads original chats without changing them and keeps its index and model on your laptop. No account, telemetry or chat uploads. After installation, only an explicit model download uses the network. Common secret formats are masked, but review any text before sharing it. The website’s fictional sample sends search questions to our server.</dd></div>
+    <div><dt>Continuing a chat</dt><dd>Copy the resume command and run it in your own Terminal with Claude Code or Codex installed. Download .md saves indexed messages for a new chat. Omitted content, including successful tool output, is not included.</dd></div>
+  </dl>
+</details>
+</section></main><footer class="product-footer"><span>find-that-chat · by Fuel Labs</span><nav aria-label="Product resources"><a href="https://github.com/fuellabs-ai/find-that-chat">README</a><a href="https://fuellabs.in/docs/embed">Model docs</a><a href="https://x.com/Fuellabsai">Talk to us</a></nav></footer></body></html>

@@ -15,15 +15,17 @@ source.write_text(json.dumps({'type':'user','sessionId':source.stem,'timestamp':
                               'message':{'content':'The refresh credential expires after sixty minutes, invalidating the browser session.'}})+'\n')
 before=source.read_bytes()
 start=time.perf_counter()
-from find_that_chat import search, download_model
+from find_that_chat import search, download_model, refresh
 result={'import_seconds':time.perf_counter()-start}
 start=time.perf_counter(); search('browser',by='words')
 result['words_seconds']=time.perf_counter()-start
 download_model()
 question='Why do users keep getting logged out?'
-start=time.perf_counter(); search(question,by='meaning')
+start=time.perf_counter();refresh(by='meaning')
+result['full_scan_seconds']=time.perf_counter()-start
+start=time.perf_counter();assert search(question,by='meaning')
 result['first_meaning_seconds']=time.perf_counter()-start
-start=time.perf_counter(); search(question,by='meaning')
+start=time.perf_counter();assert search(question,by='meaning')
 result['later_meaning_seconds']=time.perf_counter()-start
 assert source.read_bytes()==before
 print(json.dumps(result))

@@ -79,6 +79,7 @@ class HumanTest:
 
 def serve(search,port=8765,open_path='/test',browser=True,runtime=None):
     root=search.root if search else ROOT; runtime=runtime if runtime is not None else {'state':'ready','search':search,'mode':'embed','model_state':'ready','searchable':True}; human=HumanTest(search,root); lock=threading.Lock(); supports=resume_support(); presentation=Presentation(root)
+    token=secrets.token_urlsafe(32)
     frozen=human.read()
     if frozen:
         human.check(frozen)
@@ -94,7 +95,7 @@ def serve(search,port=8765,open_path='/test',browser=True,runtime=None):
             body=(json.dumps(data,ensure_ascii=False).encode() if kind=='application/json' else data)
             self.send_response(status);self.send_header('Content-Type',kind+'; charset=utf-8');self.send_header('Content-Length',str(len(body)))
             self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Referrer-Policy','no-referrer')
-            policy="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; font-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+            policy="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; font-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
             if demo:
                 import base64
                 source=body.decode()
@@ -103,7 +104,9 @@ def serve(search,port=8765,open_path='/test',browser=True,runtime=None):
                 hashes=lambda parts:' '.join("'sha256-"+base64.b64encode(hashlib.sha256(x.encode()).digest()).decode()+"'" for x in parts)
                 policy="default-src 'none'; script-src "+hashes(scripts)+"; style-src "+hashes(styles)+"; connect-src 'none'; font-src data:; frame-ancestors http://127.0.0.1:"+str(self.server.server_port)+"; base-uri 'none'; form-action 'none'"
             self.send_header('Content-Security-Policy',policy)
-            self.end_headers();self.wfile.write(body)
+            self.end_headers()
+            try:self.wfile.write(body)
+            except (BrokenPipeError,ConnectionResetError):pass
         def allowed(self,post=False):
             expected=f'127.0.0.1:{self.server.server_port}'
             if self.headers.get_all('Host')!=[expected]:return False
@@ -115,21 +118,28 @@ def serve(search,port=8765,open_path='/test',browser=True,runtime=None):
         def do_GET(self):
             if not self.allowed():self.send(403,{'error':'Local Host/Origin required'});return
             path=urlsplit(self.path).path
+            if path=='/api/session':self.send(200,{'token':token});return
             if path=='/how-it-works':
                 self.send(200,(Path(__file__).parent/'how-it-works.html').read_bytes(),'text/html',demo=True);return
             if path=='/api/status':
                 self.send(200,{k:v for k,v in runtime.items() if k!='search' and not k.startswith('_')});return
             here=Path(__file__).resolve().parent; bundled=(here/'assets').is_dir(); assets=here if bundled else here.parents[1]/'site'; shared=here if bundled else assets/'tools/find-that-chat'
             safe_assets={'/assets/fl.css':assets/'assets/fl.css','/assets/fonts/geist-latin.woff2':assets/'assets/fonts/geist-latin.woff2','/assets/fonts/geist-mono-latin.woff2':assets/'assets/fonts/geist-mono-latin.woff2','/workbench.css':shared/'workbench.css','/workbench.js':shared/'workbench.js'}
+            for name in ('geist-latin.woff2','geist-mono-latin.woff2'):
+                safe_assets['/embedtools/find-that-chat/assets/fonts/'+name]=assets/'assets/fonts'/name
+            for name in ('fern.jpg','fern-LICENSE.txt'):
+                safe_assets['/assets/'+name]=here/'assets'/name
             if path in safe_assets:
-                f=safe_assets[path]; self.send(200,f.read_bytes(),'font/woff2' if f.suffix=='.woff2' else 'text/javascript' if f.suffix=='.js' else 'text/css');return
-            if path in ('/','/test','/app.js','/judge.js','/style.css'):
-                name={'/':'index.html','/test':'test.html','/app.js':'app.js','/judge.js':'judge.js','/style.css':'style.css'}[path]
+                f=safe_assets[path]; self.send(200,f.read_bytes(),{'.woff2':'font/woff2','.js':'text/javascript','.css':'text/css','.jpg':'image/jpeg','.txt':'text/plain'}[f.suffix]);return
+            if path in ('/','/test','/app.js','/judge.js','/style.css','/workspace.css','/workspace.js','/nature.js'):
+                name={'/':'index.html','/test':'test.html','/app.js':'app.js','/judge.js':'judge.js','/style.css':'style.css','/workspace.css':'workspace.css','/workspace.js':'workspace.js','/nature.js':'nature.js'}[path]
                 self.send(200,(Path(__file__).parent/name).read_bytes(), 'text/html' if name.endswith('.html') else 'text/javascript' if name.endswith('.js') else 'text/css');return
             if path=='/api/meta':
-                if runtime['state']!='ready' and not runtime.get('searchable'):self.send(200,{'projects':[]});return
-                db=connect(runtime['search'].root,readonly=True);projects=[r[0] for r in db.execute('SELECT DISTINCT project FROM files ORDER BY project')];db.close()
-                self.send(200,{'projects':projects});return
+                if not runtime.get('search') or not runtime['search'].ready:self.send(200,{'projects':[],'apps':[]});return
+                current=runtime['search'];db=connect(current.root,readonly=True)
+                rows=[r for r in db.execute('SELECT path,project,app FROM files') if current.selected is None or r['path'] in current.selected]
+                projects=sorted({r['project'] for r in rows});apps=sorted({r['app'] for r in rows});db.close()
+                self.send(200,{'projects':projects,'apps':apps});return
             if path=='/api/test':
                 if runtime['state']!='ready':self.send(409,{'error':'Wait until older chats finish indexing before starting the human test.'});return
                 human.search=runtime.get('search')
@@ -142,13 +152,14 @@ def serve(search,port=8765,open_path='/test',browser=True,runtime=None):
             self.send(404,{'error':'Not found'})
         def do_POST(self):
             if not self.allowed(True):self.send(403,{'error':'Local Host/Origin required'});return
+            if not secrets.compare_digest(self.headers.get('X-FTC-Token',''),token):self.send(403,{'error':'Local session token required; reload the app.'});return
             try:
                 n=int(self.headers.get('Content-Length','0'))
                 if n<=0 or n>100_000:raise ValueError('Request size limit')
                 data=json.loads(self.rfile.read(n))
                 if not isinstance(data,dict):raise ValueError('Expected an object')
                 path=urlsplit(self.path).path
-                model_actions={'/api/model/enable':'enable-model','/api/model/cancel':'cancel-model','/api/model/remove':'remove-model'}
+                model_actions={'/api/model/enable':'enable-model','/api/model/cancel':'cancel-model','/api/model/remove':'remove-model','/api/model/scan':'scan-model'}
                 if path=='/api/mode' and runtime.get('_action'):
                     if data.get('mode') not in ('embed','keyword'):raise ValueError('Invalid mode')
                     self.send(200,runtime['_action']('use-'+data['mode']));return
@@ -158,9 +169,11 @@ def serve(search,port=8765,open_path='/test',browser=True,runtime=None):
                     action={'/api/older':'older','/api/pause':'pause','/api/resume-scan':'resume'}[path]
                     if runtime['state']=='starting':self.send(409,{'error':'Keyword search is starting.'});return
                     self.send(200,runtime['_action'](action));return
-                if runtime['state']!='ready' and not (runtime.get('searchable') and path in ('/api/search','/api/context','/api/parent','/api/resume')):self.send(409,{'error':'Older chats are still being added. This action is available after indexing finishes.'});return
+                if runtime['state']!='ready' and not (runtime.get('searchable') and path in ('/api/search','/api/recent','/api/conversation','/api/context','/api/parent','/api/resume')):self.send(409,{'error':'Chats are being added. Saved matches will appear shortly.'});return
+                if path=='/api/search' and data.get('by')=='words' and runtime.get('_refresh_words'):
+                    runtime['_refresh_words']()
                 snapshot=runtime.copy();current_search=snapshot['search'];human.search=current_search;current_root=current_search.root;current_presentation=Presentation(current_root)
-                if path in ('/api/context','/api/parent','/api/resume') and 'index_mode' in data:
+                if path in ('/api/context','/api/parent','/api/resume','/api/conversation') and 'index_mode' in data:
                     if data['index_mode'] not in ('embed','keyword'):raise ValueError('Invalid result mode')
                     current_root=root/'keyword' if data['index_mode']=='keyword' else root
                     current_search=Search(None,current_root);current_presentation=Presentation(current_root)
@@ -169,7 +182,53 @@ def serve(search,port=8765,open_path='/test',browser=True,runtime=None):
                         if human.read() and len(human.read()['answers'])<30:raise ValueError('Finish the blinded test before using ordinary search')
                         q=data.get('query','')
                         from .api import query_rows
-                        method=snapshot.get('mode','embed');rows,ms=query_rows(current_search,q,'words' if method=='keyword' else 'meaning',data.get('filters',{}));result={'chats':[dict(r,index_mode=method) for r in rows],'milliseconds':ms,'mode':method}
+                        method=snapshot.get('mode','embed')
+                        if data.get('by')=='words' and method!='keyword':
+                            current_search=Search(None,root/'keyword',selected=snapshot.get('_selected_files'));method='keyword'
+                        elif data.get('by')=='meaning' and snapshot.get('meaning_available') and snapshot.get('_meaning_search'):
+                            current_search=snapshot['_meaning_search'];method='embed'
+                        rows,ms=query_rows(current_search,q,'words' if method=='keyword' else 'meaning',data.get('filters',{}));result={'chats':[dict(r,index_mode=method) for r in rows],'milliseconds':ms,'mode':method}
+                    elif path=='/api/recent':
+                        if not current_search.ready:self.send(200,{'chats':[],'mode':snapshot.get('mode','keyword')});return
+                        from .api import validate
+                        filters=validate('recent','words',10,{k:v for k,v in data.get('filters',{}).items() if v})
+                        db=connect(current_root,readonly=True)
+                        try:
+                            rows=db.execute('''SELECT f.*,f.path file,r.piece,r.seq,r.endseq,p.text,m.line FROM files f
+                                JOIN refs r ON r.file=f.path JOIN pieces p ON p.id=r.piece
+                                LEFT JOIN messages m ON m.file=f.path AND m.seq=r.seq
+                                ORDER BY f.mtime DESC,f.path,r.seq,r.piece''')
+                            recent=[];seen=set()
+                            for row in rows:
+                                r=dict(row);group=r['app']+':'+current_search.group(r['chat'])
+                                if current_search.selected is not None and r['file'] not in current_search.selected:continue
+                                if group in seen:continue
+                                if any(filters.get(k) and filters[k]!=r[k] for k in ('app','project')):continue
+                                if filters.get('after','')>r['date'][:10] or filters.get('before','9999-12-31')<r['date'][:10]:continue
+                                seen.add(group);recent.append(dict(r,id=group,index_mode=snapshot.get('mode','keyword')))
+                                if len(recent)==10:break
+                            result={'chats':current_presentation.decorate(recent),'mode':snapshot.get('mode','keyword')}
+                        finally:db.close()
+                    elif path=='/api/conversation':
+                        db=connect(current_root,readonly=True)
+                        try:
+                            file=str(data['file']);chat=str(data['chat'])
+                            db.execute('BEGIN')
+                            source=db.execute('SELECT size,mtime FROM files WHERE path=? AND chat=?',(file,chat)).fetchone()
+                            if not source:raise ValueError('Chat is no longer indexed. Search again.')
+                            ref=db.execute('SELECT seq,endseq FROM refs WHERE file=? AND piece=?',(file,int(data.get('piece',0)))).fetchone()
+                            anchor=ref['seq'] if ref else 0;end=ref['endseq'] if ref else -1
+                            if 'message_seq' in data:
+                                seq=int(data['message_seq']);offset=max(0,int(data.get('text_offset',0)))
+                                row=db.execute('SELECT seq,date,role,substr(text,?,32000) text,length(text) size FROM messages WHERE file=? AND seq=?',(offset+1,file,seq)).fetchone()
+                                result={'messages':[dict(row,match=anchor<=seq<=end,text_offset=offset,more_text=offset+32000<row['size'])] if row else []}
+                            else:
+                                start=max(0,int(data.get('offset',max(0,anchor-3))))
+                                rows=db.execute('SELECT seq,date,role,substr(text,1,32000) text,length(text) size FROM messages WHERE file=? AND seq>=? ORDER BY seq LIMIT 21',(file,start)).fetchall()
+                                result={'messages':[dict(r,match=anchor<=r['seq']<=end,text_offset=0,more_text=r['size']>32000) for r in rows[:20]],'before':max(0,start-20) if start else None,'after':rows[20]['seq'] if len(rows)>20 else None}
+                            # Let a multi-page download detect a reindex between requests.
+                            result['version']=f"{source['size']}-{source['mtime']}"
+                        finally:db.close()
                     elif path=='/api/context':
                         messages=current_presentation.context(int(data['piece']),str(data['chat']),str(data['file'])) if data.get('file') else current_search.context(int(data['piece']),str(data['chat']))
                         result={'messages':[dict(m,text=request_text(m['text']) or 'Editor context omitted') if m['role']=='user' else m for m in messages]}
@@ -190,19 +249,27 @@ def serve(search,port=8765,open_path='/test',browser=True,runtime=None):
                     elif path=='/api/test/answer':result=human.answer(data.get('index'),data.get('correct'),data.get('none') is True)
                     elif path=='/api/delete':
                         if data.get('confirm')!='delete my index':raise ValueError('Deletion confirmation required')
-                        delete_index(root);result={'deleted':True};threading.Thread(target=self.server.shutdown,daemon=True).start()
+                        from ._scan import stop,status,ACTIVE
+                        if status().get('state') in ACTIVE:
+                            stop();raise ValueError('Scan is stopping. Delete the index after it stops.')
+                        if runtime.get('_action'):runtime['_action']('shutdown')
+                        from .api import delete_lock
+                        with delete_lock() as acquired:
+                            if not acquired:raise ValueError('A scan is stopping. Delete the index after it stops.')
+                            delete_index(root)
+                        result={'deleted':True};threading.Thread(target=self.server.shutdown,daemon=True).start()
                     else:self.send(404,{'error':'Not found'});return
                 self.send(200,result)
             except ValueError as error:self.send(400,{'error':error_message(error)})
             except (KeyError,TypeError):self.send(400,{'error':'A required request field is missing or has the wrong type.'})
             except Exception as error:self.send(500,{'error':error_message(error)})
-    try:server=http.server.HTTPServer(('127.0.0.1',port),Handler)
+    try:server=http.server.ThreadingHTTPServer(('127.0.0.1',port),Handler)
     except OSError as error:
         import errno
         if error.errno!=errno.EADDRINUSE:raise
         print('Port busy. Choosing another local port.',flush=True)
-        server=http.server.HTTPServer(('127.0.0.1',0),Handler)
-    if root==ROOT:atomic(root/'instance.json',{'port':server.server_port})
+        server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler)
+    if root==ROOT:atomic(root/'instance.json',{'port':server.server_port,'pid':os.getpid(),'token':token})
     url=f'http://127.0.0.1:{server.server_port}{open_path}'
     print(json.dumps({'local_url':url}),flush=True)
     if browser:

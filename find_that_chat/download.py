@@ -7,7 +7,7 @@ from .errors import FindThatChatError
 from .core import atomic, private_open
 
 MANIFEST = json.loads((Path(__file__).parent/'model_files.json').read_text())
-INSTALL_COMMAND = f'uvx --from git+https://github.com/fuellabs-ai/find-that-chat@v{__version__} find-that-chat'
+INSTALL_COMMAND = f'uv tool install --python 3.12 "git+https://github.com/fuellabs-ai/find-that-chat@v{__version__}"'
 CACHE = Path.home()/'.cache/find-that-chat/model-v1'
 SCAN_NOTICE = 'The first scan for search by meaning can take an hour or more if you have a lot of chats. Exact-word search works while it runs, and you can stop and continue later.'
 

@@ -20,7 +20,7 @@ from unittest.mock import patch
 from find_that_chat import api, core, download, FindThatChatError
 from find_that_chat import _indexing
 from find_that_chat._search import KeywordChunks, Search
-from test_v020 import invented
+from test_v020 import invented, session_headers
 
 
 class Limits(unittest.TestCase):
@@ -35,6 +35,7 @@ class Limits(unittest.TestCase):
 
     def test_search_deadline_saves_offset_and_refresh_finishes(self):
         source=invented(self.home,text='deadline sprocket')
+        api.refresh(by='words')
         with source.open('a') as out:
             for _ in range(100):out.write(json.dumps({'type':'progress','data':'x '*32000})+'\n')
         original=core.parse
@@ -168,7 +169,7 @@ class Limits(unittest.TestCase):
             else:self.fail('page not ready')
             with patch.object(core,'LIMIT',2_000_000):results=api.search('sprocket',by='words')
             self.assertIn(status['label'],results.note)
-            request=urllib.request.Request(url+'/api/search',json.dumps({'query':'sprocket','filters':{}}).encode(),headers={'Origin':url,'Content-Type':'application/json'})
+            request=urllib.request.Request(url+'/api/search',json.dumps({'query':'sprocket','filters':{}}).encode(),headers=session_headers(url))
             with urllib.request.urlopen(request) as response:web=json.load(response)
             terminal=subprocess.run([sys.executable,'-c',script,'search','sprocket','--by','words','--json'],env=os.environ.copy(),capture_output=True,text=True,timeout=30)
             self.assertEqual(terminal.returncode,0,terminal.stderr)

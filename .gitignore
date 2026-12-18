@@ -14,3 +14,5 @@ tokenizer.json
 .claude/
 .codex/
 .validation/
+
+node_modules/

@@ -32,7 +32,7 @@ class Progress:
             text = f"Added {event['files_read']} / {event['of']} chats."
         elif 'pieces_embedded' in event:
             text = f"Embedded {event['pieces_embedded']} / {event['of']} passages; progress saved."
-        elif 'files_to_read' in event:
+        elif event.get('files_to_read'):
             text = f"Updating {event['files_to_read']} chats."
         else:
             return
@@ -42,7 +42,7 @@ class Progress:
 
 
 def main(argv: list[str]) -> None:
-    parser = argparse.ArgumentParser(prog='find-that-chat')
+    parser = argparse.ArgumentParser(prog='ftc')
     parser.add_argument('--version', action='version', version=f'find-that-chat {__version__}')
     sub = parser.add_subparsers(dest='command', required=True)
     find = sub.add_parser('search', help='Search saved chats locally')
@@ -56,7 +56,12 @@ def main(argv: list[str]) -> None:
     find.add_argument('--no-refresh', action='store_true')
     download = sub.add_parser('download-model', help='Download the optional 145 MB model')
     download.add_argument('--yes', action='store_true')
+    download.add_argument('--scan', action='store_true', help='Explicitly start a background meaning scan after download')
     sub.add_parser('remove-model', help='Remove the model and partial downloads; keep chats')
+    scan = sub.add_parser('scan', help='Finish the meaning scan, with saved progress')
+    actions = scan.add_mutually_exclusive_group()
+    for name in ('background', 'status', 'stop'):
+        actions.add_argument('--'+name, action='store_true')
     args = parser.parse_args(argv)
     if args.command == 'search':
         if args.limit < 1:
@@ -67,11 +72,18 @@ def main(argv: list[str]) -> None:
                              refresh=not args.no_refresh, progress=Progress())
         except ValueError as error:
             parser.error(str(error))
-        print('Search by '+matches.mode+'.', file=sys.stderr)
+        line='Search by '+matches.mode+'.'
         if matches.note:
-            print(matches.note, file=sys.stderr)
-        if not cached_model():
-            print('Turn on search by meaning: find-that-chat download-model (one-time 145 MB).', file=sys.stderr)
+            if 'Search by meaning is ' in matches.note:
+                readiness=matches.note.split('Search by meaning is ',1)[1].split(' ready.',1)[0]
+                line+=f' Search by meaning is {readiness} ready; run ftc scan to finish.'
+            elif 'storage limit' in matches.note.lower() or 'Low disk space' in matches.note:
+                line+=' '+matches.note
+            elif 'updating the index' in matches.note:
+                line+=' Reading saved progress while a scan runs.'
+            elif 'No chats are saved for search by meaning' in matches.note:
+                line+=' No meaning scan is ready; run ftc scan.'
+        print(line, file=sys.stderr)
         if args.json:
             # JSON escapes controls; strip them as well before sending chat data to a terminal.
             rows = [{key: terminal_text(value) if isinstance(value, str) else value
@@ -99,6 +111,25 @@ def main(argv: list[str]) -> None:
         download_model(progress=Progress())
         print('The model is saved locally.', file=sys.stderr)
         print(SCAN_NOTICE, file=sys.stderr)
+        begin=args.scan
+        if not begin and not args.yes and sys.stdin.isatty():
+            print('Start a low-priority background meaning scan now? You can stop it with ftc scan --stop. [y/N] ', end='', file=sys.stderr, flush=True)
+            try:begin=input().strip().lower() in ('y','yes')
+            except EOFError:pass
+        if begin:
+            from ._scan import start, describe
+            print(describe(start()), file=sys.stderr)
+    elif args.command == 'scan':
+        from . import _scan
+        if args.status:print(_scan.describe(_scan.status()), file=sys.stderr)
+        elif args.stop:print(_scan.describe(_scan.stop()), file=sys.stderr)
+        elif args.background:print(_scan.describe(_scan.start()), file=sys.stderr)
+        else:
+            previous=[None]
+            def progress(value):
+                line=_scan.describe(value)
+                if line!=previous[0]:print(line,file=sys.stderr,flush=True);previous[0]=line
+            _scan.foreground(progress)
     else:
         with writer_lock() as acquired:
             if not acquired:

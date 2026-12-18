@@ -66,6 +66,26 @@ class Auto(unittest.TestCase):
         self.seed(95);self.assertEqual(api.search('sprocket',refresh=False).mode,'meaning')
         self.seed(96);self.assertEqual(api.search('sprocket',refresh=False).mode,'meaning')
 
+    def test_fast_auto_persists_95_percent_qualification_for_next_process(self):
+        self.seed(95);self.assertFalse((self.root/'auto-ready.json').exists())
+        self.assertEqual(api.search('sprocket').mode,'meaning')
+        self.assertTrue((self.root/'auto-ready.json').exists())
+        _readiness._OBSERVED.clear()
+        for i in range(100,120):invented(self.home,n=i+1)
+        self.assertEqual(api.search('sprocket',refresh=False).mode,'meaning')
+
+    def test_saved_meaning_keeps_30_day_selection_without_reembedding(self):
+        self.seed(100)
+        # Retained vectors are not rewritten when a source expires or leaves.
+        before=(self.root/'index.sqlite3').read_bytes()
+        self.paths[0].unlink()
+        os.utime(self.paths[1],(time.time()-40*86400,)*2)
+        result=api.search('sprocket',by='meaning',limit=200,refresh=False)
+        self.assertEqual(len(result),98)
+        self.assertEqual((self.root/'index.sqlite3').read_bytes(),before)
+        (self.root/'include-older').touch(mode=0o600)
+        self.assertEqual(len(api.search('sprocket',by='meaning',limit=200,refresh=False)),99)
+
     def test_capacity_uses_overlap_with_word_coverage(self):
         core.index(KeywordChunks(),[('claude',p) for p in self.paths[:20]],self.root/'keyword',embed=False,budget_root=self.root)
         self.seed(18)
@@ -109,17 +129,18 @@ class Auto(unittest.TestCase):
         result=api.search('sprocket',refresh=False)
         self.assertEqual(result.mode,'words');self.assertIn('50% ready',result.note)
 
-    def test_cached_page_scan_starts_in_words_and_respects_explicit_cancel(self):
+    def test_cached_page_does_not_start_scan_and_respects_explicit_cancel(self):
         with patch.object(main,'ROOT',self.root),patch.object(main,'cached_model',return_value=True):
             runtime={'state':'starting'};controller=main.Indexer(runtime)
-            self.assertTrue(controller.enabled);self.assertEqual(runtime['mode'],'keyword')
+            self.assertFalse(controller.enabled);self.assertEqual(runtime['mode'],'keyword')
+            self.assertTrue(runtime['model_saved'])
             self.assertFalse(runtime['meaning_available'])
             controller.run(once=True,serve_only=True)
             self.assertIsNone(controller.model_thread)
             core.atomic(self.root/'search-mode.json',{'meaning':False,'selection':'keyword'})
             self.assertFalse(main.Indexer({}).enabled)
 
-    def test_each_auto_call_refreshes_words_and_advances_meaning(self):
+    def test_each_auto_call_refreshes_words_without_starting_meaning(self):
         original=api.index;calls=[]
         class Slow(FakeEncoder):
             def iter_encode(self,*args,**kwargs):
@@ -131,8 +152,8 @@ class Auto(unittest.TestCase):
             invented(self.home,n=101,text='new unicorn')
             second=api.search('unicorn');second_count=_readiness.state(self.root,api._sources())['covered']
         self.assertEqual(first.mode,'words');self.assertEqual(second.mode,'words');self.assertTrue(second)
-        self.assertGreater(second_count,first_count)
-        self.assertEqual([x[0] for x in calls],[self.root/'keyword',self.root,self.root/'keyword',self.root])
+        self.assertEqual(second_count,first_count)
+        self.assertEqual([x[0] for x in calls],[self.root/'keyword',self.root/'keyword'])
         self.assertTrue(all(seconds==.03 for _,seconds in calls))
 
 

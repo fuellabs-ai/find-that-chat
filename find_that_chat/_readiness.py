@@ -70,6 +70,6 @@ def state(root, sources, *, commit=False):
     mode='meaning' if latched else 'words'
     note=None
     if mode=='words':
-        note=f'Searched by exact words. Search by meaning is {percent}% ready. Leave find-that-chat open to finish.'
+        note=f'Searched by exact words. Search by meaning is {percent}% ready. Run ftc scan to finish.'
         if capacity:note+=' Readiness is compared with exact-word coverage because the index storage limit was reached.'
     return dict(mode=mode,note=note,percent=percent,covered=covered,total=len(target),capacity=capacity)

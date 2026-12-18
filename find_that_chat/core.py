@@ -230,7 +230,10 @@ def secure_root(root=ROOT):
     root.mkdir(mode=0o700, parents=True, exist_ok=True); root.chmod(0o700)
     for p in root.iterdir():
         if p.is_symlink(): raise RuntimeError('Index files cannot be symlinks')
-        if p.is_file(): p.chmod(0o600)
+        # Another process may finish a journal or temporary file meanwhile.
+        try:
+            if p.is_file(): p.chmod(0o600)
+        except FileNotFoundError: continue
 
 def private_open(path, mode='w'):
     """Create private files atomically, without changing the process umask."""
@@ -299,7 +302,12 @@ def turns(messages):
     for first,last,texts in groups: yield first,last,'\n\n'.join(texts)
 
 def disk_size(root=ROOT):
-    return sum(p.stat().st_size for p in root.rglob('*') if p.is_file() and not p.is_symlink())
+    total=0
+    for p in root.rglob('*'):
+        try:
+            if p.is_file() and not p.is_symlink():total+=p.stat().st_size
+        except FileNotFoundError:continue
+    return total
 
 def index(encoder, sources=None, root=ROOT, on_publish=None, checkpoint=None, embed=True, budget_root=None, progress=None, time_budget=None):
     """Index newest first, within real shared storage and optional elapsed budgets."""
