@@ -25,7 +25,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
     def reply(self, code, value, kind='application/json', extra=None):
-        data = json.dumps(value).encode() if kind == 'application/json' else value
+        data = value if isinstance(value, bytes) else json.dumps(value).encode()
         self.send_response(code)
         self.send_header('Content-Type', kind + ('; charset=utf-8' if kind.startswith('text/') or kind == 'application/json' else ''))
         self.send_header('Content-Length', str(len(data)))

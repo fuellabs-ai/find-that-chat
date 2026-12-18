@@ -48,8 +48,9 @@ def request(route='/', data=None, headers=None):
         return error.code, error.read(), error.headers
 
 try:
-    for route in ('/', '/embedtools/find-that-chat/', '/embedtools/find-that-chat/workspace.js', '/assets/fern.jpg', '/api/health'):
+    for route in ('/', '/embedtools/find-that-chat/', '/embedtools/find-that-chat/workspace.js', '/embedtools/find-that-chat/sample.json', '/assets/fern.jpg', '/api/health'):
         assert request(route)[0] == 200, route
+    assert request('/embedtools/find-that-chat/sample.json')[1] == (demo.SITE / 'sample.json').read_bytes()
     for route in ('/serve.py', '/../serve.py', '/missing.js'):
         assert request(route)[0] == 404, route
     assert request('/', headers={'Host': 'invalid.example'})[0] == 403
