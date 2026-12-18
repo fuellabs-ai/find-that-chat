@@ -16,6 +16,15 @@ const adapter={
 const response=await fetch('/embedtools/find-that-chat/sample.json');corpus=await response.json();
 const app=mountWorkspace(document.querySelector('#workspace-root'),adapter,{sample:true});window.sampleDemo=app;
 app.status({meaning_available:true,model_saved:true,model_state:'ready'});app.meta({projects:[...new Set(corpus.chats.map(r=>r.project))]});
-document.querySelector('#query').value='why were users getting logged out?';await app.search();
-// Open an original example immediately; subsequent typing is entirely interactive.
-setTimeout(()=>{if(app.query==='why were users getting logged out?'&&app.rows.length)app.open(0);},650);
+const initial='why were users getting logged out?';
+// Wait for actual meaning results. A slow request must not be cancelled by
+// opening the word-search result first. User input always takes control.
+const preview=new MutationObserver(()=>{
+ if(app.query!==initial||app.opened){preview.disconnect();return;}
+ const meaning=document.querySelector('#search-mode').textContent==='Search by meaning';
+ const failed=!!document.querySelector('#status').textContent;
+ if(meaning||failed){preview.disconnect();if(app.rows.length)app.open(0);}
+});
+preview.observe(document.querySelector('#workspace-root'),{childList:true,subtree:true,characterData:true});
+document.querySelector('#query').addEventListener('input',()=>preview.disconnect(),{once:true});
+document.querySelector('#query').value=initial;await app.search();

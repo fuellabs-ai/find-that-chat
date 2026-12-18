@@ -32,6 +32,18 @@ if(require.main===module)(async()=>{
    if(await disclosure.getAttribute('open')!==null)throw Error('Technical details did not close with keyboard');
    if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('Overflow at '+width);await page.close();
   }
-  if(errors.length)throw Error(errors.join('\n'));console.log('PASS prepared landing page 1280/390; exact shared app assets; examples and privacy; no overflow or console errors.');
+  const delayed=await browser.newPage();
+  await delayed.route('**/embedtools/api/embed',async route=>{await new Promise(resolve=>setTimeout(resolve,1100));try{await route.fulfill({contentType:'application/json',body:JSON.stringify({vectors:[corpus.vectors[0]]})});}catch{}});
+  await delayed.goto(fixture.url);
+  let sample=delayed.frames().find(f=>f.url().includes('sample.html'));
+  if(!sample){await delayed.frameLocator('#product-app').locator('#query').waitFor();sample=delayed.frames().find(f=>f.url().includes('sample.html'));}
+  await sample.locator('#query').waitFor();await delayed.waitForTimeout(800);
+  if(await sample.evaluate(()=>!!window.sampleDemo.opened))throw Error('Sample opened before meaning response');
+  await sample.waitForFunction(()=>!!window.sampleDemo.opened&&document.querySelector('#search-mode').textContent==='Search by meaning');
+  await delayed.reload();await delayed.frameLocator('#product-app').locator('#query').fill('database');
+  await delayed.waitForTimeout(1700);sample=delayed.frames().find(f=>f.url().includes('sample.html'));
+  if(await sample.evaluate(()=>!!window.sampleDemo.opened||window.sampleDemo.query!=='database'))throw Error('Sample replaced user input or auto-opened after typing');
+  await delayed.close();
+  if(errors.length)throw Error(errors.join('\n'));console.log('PASS prepared landing page 1280/390; exact shared app assets; delayed meaning and user input; no overflow or console errors.');
  }finally{await browser.close();await new Promise(resolve=>fixture.server.close(resolve));}
 })().catch(e=>{console.error(e);process.exitCode=1;});
